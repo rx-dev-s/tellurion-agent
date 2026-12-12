@@ -95,3 +95,37 @@ jobs:
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           "$(go env GOPATH)/bin/staticcheck" ./...
+
+  # C2（2026-12-12）：跨仓守卫真跑。
+  # - test job 用仓库内快照跑守卫（找不到 core 时 t.Fatalf，不再 Skip）；
+  # - 本 job 另 checkout core 校验快照新鲜：core 改了 DDL/openapi 而没人刷新
+  #   快照时在这里红，而不是让守卫比对旧世界。
+  cross-repo-guards:
+    name: Cross-repo guards（快照新鲜 + skip 即红）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ruoxizhnya/tellurion
+          path: core
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.11"
+          cache: true
+
+      - name: Snapshot freshness（core → agent）
+        run: go run ./tools/core_snapshot -core ./core -check
+
+      # 守卫自己在 CI 里必须真跑：出现 `--- SKIP` 说明它读到的是「找不到 core」
+      # 而不是快照，skip 不能算通过（C2 的核心诉求）。
+      - name: Guards must not skip
+        run: |
+          out="$(go test ./pkg/aistore ./pkg/ai/client -run 'TestSchema_|TestOpenAPI_' -count=1 -v 2>&1)"
+          echo "$out"
+          if echo "$out" | grep -q -- '--- SKIP'; then
+            echo "cross-repo guard was skipped; a skip is not a pass"
+            exit 1
+          fi

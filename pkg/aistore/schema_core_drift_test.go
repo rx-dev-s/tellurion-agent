@@ -12,10 +12,14 @@ import (
 // 语义翻转为**反向护栏**：ai.* 的七张表已由 core 删表交权，本仓需钉住
 // 「core 不再建有这七张表」，防止双 owner 回归。
 //
-// 为什么不在本仓复制一份 core DDL：复制的那份一定会漂移，而 QT-17 的纪律是
-// 「以 core 现有定义为准逐表搬，不凭类型名臆造表名」。这里直接读 core 源码；
-// 单仓 checkout（找不到 core）时显式 Skip，CI 会 checkout core（见
-// .github/workflows/ci.yml），那条腿在 CI 里是跑的。
+// C2（2026-12-12）：不再在找不到 core 源码时 Skip。守卫读两处，按顺序：
+//  1. 活 core（TELLURION_CORE / 本地同级 checkout）——开发者本地跑的就是最新事实；
+//  2. 仓库内快照 pkg/aistore/testdata/core_tables.snapshot.txt——CI 的单仓 checkout
+//     用这份；快照由 tools/core_snapshot 生成，CI 的 cross-repo-guards job 会在
+//     checkout core 后跑 `-check`，快照过期即红。
+//
+// 两处都没有 ⇒ t.Fatalf。skip 不是通过：这条护栏以前在 CI 里从未真跑，
+// 却一直以「绿」的形态出现在结果里。
 //
 // 列对拍（原 TestSchema_ColumnsMatchCore）已随 core DDL 退役同步退场：core
 // 侧没有列可对了，再对就是拿一份不存在的定义当真相。ai.* 从此由本仓自持，
@@ -56,28 +60,43 @@ var agentOwnedTables = map[string]string{
 
 var columnNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
-// stripGoLineComments 去掉 Go 的 `//` 行注释：core 侧的退役说明里会提到表名，
-// 那是文档不是建表语句，不剥掉会把反向护栏逼成假红。
-func stripGoLineComments(src string) string {
+// coreCreateTableRE 抽取 core DDL 里的表名（C2：守卫只需要名字集合，
+// 不再把整份 postgres.go 读进包里比对字符串）。
+var coreCreateTableRE = regexp.MustCompile(`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_.]*)`)
+
+// coreTableNamesFromSource 解析 core 源码里的建表清单；行注释先剥掉——
+// core 的退役说明里会提到表名，那是文档不是建表语句。
+func coreTableNamesFromSource(src string) map[string]bool {
 	var b strings.Builder
 	for _, line := range strings.Split(src, "\n") {
 		if i := strings.Index(line, "//"); i >= 0 {
 			line = line[:i]
 		}
 		b.WriteString(line)
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
-	return b.String()
+	names := map[string]bool{}
+	for _, m := range coreCreateTableRE.FindAllStringSubmatch(b.String(), -1) {
+		names[strings.ToLower(m[1])] = true
+	}
+	return names
 }
 
-func loadCorePostgres(t *testing.T) (string, string) {
+// loadCoreTableNames 读 core 的建表清单（C2，2026-12-12）：
+// 活 core 优先，其次仓库内快照；两处都没有 ⇒ t.Fatalf（不再 Skip）。
+func loadCoreTableNames(t *testing.T) (map[string]bool, string) {
 	t.Helper()
 	candidates := []string{
-		os.Getenv("TELLURION_CORE"),
+		func() string {
+			if dir := os.Getenv("TELLURION_CORE"); dir != "" {
+				return filepath.Join(dir, "pkg", "storage", "postgres.go")
+			}
+			return ""
+		}(),
 		// 本地：两仓在工作区同级。
 		filepath.Join("..", "..", "..", "tellurion", "pkg", "storage", "postgres.go"),
-		// CI：core checkout 到 workspace 根的 core/。
-		filepath.Join("..", "..", "..", "core", "pkg", "storage", "postgres.go"),
+		// CI 的 cross-repo-guards job：core checkout 到 agent 仓根的 core/。
+		filepath.Join("..", "..", "core", "pkg", "storage", "postgres.go"),
 	}
 	for _, path := range candidates {
 		if path == "" {
@@ -87,10 +106,31 @@ func loadCorePostgres(t *testing.T) (string, string) {
 		if err != nil {
 			continue
 		}
-		return string(raw), path
+		names := coreTableNamesFromSource(string(raw))
+		if len(names) == 0 {
+			t.Fatalf("%s 里一条 CREATE TABLE 都解析不出来 —— 解析器或文件形态已变，本护栏假绿", path)
+		}
+		return names, path
 	}
-	t.Skip("找不到 core 的 pkg/storage/postgres.go（单仓 checkout 的正常情况；用 TELLURION_CORE 指定 core 仓路径可在本地跑这条腿）")
-	return "", ""
+
+	snapshot := filepath.Join("testdata", "core_tables.snapshot.txt")
+	raw, err := os.ReadFile(snapshot)
+	if err != nil {
+		t.Fatalf("找不到 core 的 pkg/storage/postgres.go，也没有快照 %s：\n"+
+			"跨仓守卫不得 Skip。刷新快照：go run ./tools/core_snapshot -core <core 仓路径>", snapshot)
+	}
+	names := map[string]bool{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		names[strings.ToLower(line)] = true
+	}
+	if len(names) == 0 {
+		t.Fatalf("快照 %s 里没有表名 —— 快照文件已损坏，重跑 tools/core_snapshot", snapshot)
+	}
+	return names, snapshot
 }
 
 // aiTableColumns 从本仓 DDL 里取出某张表的列名集合。
@@ -129,25 +169,18 @@ func columnsOf(body string) map[string]bool {
 }
 
 // TestSchema_RetiredCoreTablesAreGone 是 SVC-CORE-AI-RETIRE 的反向护栏：
-// core 的 postgres.go 里不得再出现这七张表的 CREATE TABLE。core 一旦重建，
-// 就又是双 owner，本仓的写者身份不再唯一。
+// core 的建表清单里不得再出现这七张表。core 一旦重建，就又是双 owner。
+// C2：来源可以是活 core 或仓库内快照，但**不会再因找不到 core 而 Skip**。
 func TestSchema_RetiredCoreTablesAreGone(t *testing.T) {
-	src, path := loadCorePostgres(t)
-	src = stripGoLineComments(src)
+	names, source := loadCoreTableNames(t)
 
 	for coreName, aiName := range retiredCoreTables {
 		t.Run(coreName, func(t *testing.T) {
-			re := regexp.MustCompile(`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?` + regexp.QuoteMeta(coreName) + `\b`)
-			if re.MatchString(src) {
-				t.Errorf("core 仍保留 %s 的 CREATE TABLE（%s）—— 该表已归本仓 %s；"+
-					"core 重建即恢复双 owner（SVC-CORE-AI-RETIRE）", coreName, path, aiName)
+			if names[strings.ToLower(coreName)] {
+				t.Errorf("core 仍保留 %s 的 CREATE TABLE（来源 %s）—— 该表已归本仓 %s；"+
+					"core 重建即恢复双 owner（SVC-CORE-AI-RETIRE）", coreName, source, aiName)
 			}
 		})
-	}
-
-	// 正向对照：core 的 DDL 必须仍至少有一张表，否则本护栏可能因「文件被删空」而假绿。
-	if !regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`).MatchString(src) {
-		t.Fatalf("%s 里一条 CREATE TABLE 都找不到 —— core 源码读取路径或文件形态已变，本护栏假绿", path)
 	}
 }
 
@@ -184,8 +217,8 @@ func TestSchema_MappingCoversTables(t *testing.T) {
 //  3. 同时在 retiredCoreTables 里：一张表不能既是 core 退役承接又是本仓自持（两条判据互斥）；
 //  4. 豁免理由为空：没写理由的豁免等于没人能复核。
 //
-// 这条腿**不读 core 源码**，所以单仓 checkout 也跑（不像
-// TestSchema_RetiredCoreTablesAreGone 那样 skip）—— 名单里的表若被删净，这里会红。
+// 这条腿**不读 core 源码**，所以任何 checkout 形态都跑 —— 名单里的表若被删净，
+// 这里会红。
 func TestSchema_AgentOwnedTablesAreDeclared(t *testing.T) {
 	declared := map[string]bool{}
 	for _, name := range Tables {

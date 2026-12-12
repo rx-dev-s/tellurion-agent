@@ -15,9 +15,13 @@ import (
 // 本文件是 REV-01-A ③-1 的「与契约对拍」腿：客户端 DTO 的 json 键必须能在
 // core 的 openapi.yaml 里找到出处，禁止手写一个漂移的私有形状。
 //
-// 为什么不在本仓复制一份 openapi：复制的那份一定漂移（ui 仓的同一条规则）。
-// 测试在 core 源码可见时直接读它的 openapi.yaml；单仓 checkout（R1）时显式 Skip ——
-// agent CI 会 checkout core（见 .github/workflows/ci.yml），CI 里这条腿是跑的。
+// C2（2026-12-12）：不再「找不到 core 就 Skip」。读取顺序：
+//  1. 活 core（TELLURION_OPENAPI / 本地同级 checkout）；
+//  2. 仓库内快照 pkg/ai/client/testdata/core_openapi.snapshot.yaml（CI 单仓
+//     checkout 用这份；由 tools/core_snapshot 生成，cross-repo-guards job 在
+//     checkout core 后以 `-check` 保证快照新鲜）。
+//
+// 两处都没有 ⇒ t.Fatalf。skip 不是通过。
 
 // openapiKnownGaps：core 的 **contracts 里有、openapi.yaml 里漏登记**的字段。
 // 只登记实测确认的缺口；每个键同时断言「openapi 里确实还没有」——
@@ -53,10 +57,12 @@ func loadCoreOpenAPI(t *testing.T) (*openAPIDoc, string) {
 	t.Helper()
 	candidates := []string{
 		os.Getenv("TELLURION_OPENAPI"),
-		// CI：agent 仓在 workspace 根，core checkout 到 <根>/core/。
+		// CI 的 cross-repo-guards job：core checkout 到 agent 仓根的 core/。
 		filepath.Join("..", "..", "..", "core", "docs", "openapi.yaml"),
 		// 本地：两仓在工作区同级。
 		filepath.Join("..", "..", "..", "..", "tellurion", "docs", "openapi.yaml"),
+		// 单仓 checkout：仓库内快照（C2）。
+		filepath.Join("testdata", "core_openapi.snapshot.yaml"),
 	}
 	for _, path := range candidates {
 		if path == "" {
@@ -72,7 +78,8 @@ func loadCoreOpenAPI(t *testing.T) (*openAPIDoc, string) {
 		}
 		return &doc, path
 	}
-	t.Skip("找不到 core 的 openapi.yaml（单仓 checkout 的正常情况；用 TELLURION_OPENAPI 指定路径可在本地跑这条腿）")
+	t.Fatalf("找不到 core 的 openapi.yaml，也没有快照 testdata/core_openapi.snapshot.yaml：\n" +
+		"跨仓守卫不得 Skip。刷新快照：go run ./tools/core_snapshot -core <core 仓路径>")
 	return nil, ""
 }
 

@@ -11,6 +11,11 @@
 //
 // QT-17 S3-c-4：本包不再 import core 的 expression 包。两条腿改为 env-gated
 // 的真 core 对拍（设 ANALYSIS_URL 才跑）：目录腿比对算子名，行为腿跑闸门。
+//
+// C2（2026-12-12）：这两条腿需要活 analysis-service，CI 不提供，**显式记为
+// 「未验证」**（不是通过）——CI 里只会看到 SKIP；算子名单的静态可信度由
+// generator_gate_test.go 的本地名单与 core DSL 闸门的 fail-closed 共同兜底。
+// 真正跑起它们需要一台带 core 的活栈（见 tellurion-agent docs/TASKS.md 的 C2 条目）。
 package gene_pool
 
 import (
