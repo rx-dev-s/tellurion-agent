@@ -10,7 +10,6 @@ factor_registrations
 factor_returns
 fundamentals_detail
 ic_analysis
-if
 market.index_daily
 quant.etf_constituent
 quant.external_signals

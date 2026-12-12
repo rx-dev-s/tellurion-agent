@@ -93,6 +93,11 @@ func extractTables(path string) ([]string, error) {
 	var tables []string
 	for _, m := range createTableRE.FindAllStringSubmatch(b.String(), -1) {
 		name := strings.ToLower(m[1])
+		// 动态表名（`` `CREATE TABLE IF NOT EXISTS `+ledger+... ``）会让可选组整体失配，
+		// 回退成把 IF 当成表名；这类表的字面量声明在别处，跳过即可。
+		if name == "if" {
+			continue
+		}
 		if !seen[name] {
 			seen[name] = true
 			tables = append(tables, name)
