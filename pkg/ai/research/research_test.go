@@ -298,3 +298,48 @@ func TestLegacyUnfrozenIsAgentLabel(t *testing.T) {
 		t.Fatal("契约零值坐标必须非法（legacy 轮次因此不写 research_context）")
 	}
 }
+
+// TestF4_DefinitionHashTracksAttemptParams 钉住 replay 定义身份：
+// 同参数稳定、参数变化即另一份定义；输出是 64 位小写 hex。
+func TestF4_DefinitionHashTracksAttemptParams(t *testing.T) {
+	u := fixtureUniverse(t)
+	p := fixtureProtocol(t, u)
+	plan, err := BuildPlan(p, u)
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+
+	h1, err := plan.DefinitionHash(map[string]any{"lookback_days": 20})
+	if err != nil {
+		t.Fatalf("DefinitionHash: %v", err)
+	}
+	h2, err := plan.DefinitionHash(map[string]any{"lookback_days": 21})
+	if err != nil {
+		t.Fatalf("DefinitionHash: %v", err)
+	}
+	h3, err := plan.DefinitionHash(map[string]any{"lookback_days": 20})
+	if err != nil {
+		t.Fatalf("DefinitionHash: %v", err)
+	}
+	if len(h1) != 64 || strings.ToLower(h1) != h1 {
+		t.Fatalf("定义 hash 必须是 64 位小写 hex，got %q", h1)
+	}
+	if h1 != h3 {
+		t.Fatalf("同参数必须稳定：%s != %s", h1, h3)
+	}
+	if h1 == h2 {
+		t.Fatal("参数变化必须改变定义身份（否则 replay 分不清重放的是哪组参数）")
+	}
+
+	nilA, err := plan.DefinitionHash(nil)
+	if err != nil {
+		t.Fatalf("DefinitionHash(nil): %v", err)
+	}
+	nilB, err := plan.DefinitionHash(map[string]any{})
+	if err != nil {
+		t.Fatalf("DefinitionHash(empty): %v", err)
+	}
+	if nilA != nilB {
+		t.Fatal("nil 与空参数必须同一定义（不得把「没覆盖」和「覆盖为空」分叉）")
+	}
+}

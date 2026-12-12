@@ -271,18 +271,25 @@ type Trial struct {
 	Attempt     int     `json:"attempt"`
 	ParentJobID *string `json:"parent_job_id"`
 	RunID       *string `json:"run_id"`
+	// DefinitionHash 是服务端确认绑定的定义身份；必须与请求一致（F4）。
+	DefinitionHash string `json:"definition_hash"`
 }
 
 // SubmitReplay 按冻结协议登记一次 replay（每次提交 = 1 attempt，设计 §5.2）。
 //
-// 请求体只带幂等键：冻结值由协议决定，客户端**不把请求日期/票池/参数再发一遍**，
-// 避免出现「发上去的覆盖值被忽略但看起来生效了」的旧缺陷形态。
-func (c *ResearchClient) SubmitReplay(ctx context.Context, ref studied.ProtocolRef, idempotencyKey string) (*Trial, error) {
+// 请求体带幂等键与**策略定义身份**：冻结值（日期/票池/参数）由协议决定，
+// 客户端不再发一遍；但「重放的到底是哪份定义」必须显式带回，否则 trial 行
+// 与尝试内容脱钩（F4）。definitionHash 必须 64 位小写 hex。
+func (c *ResearchClient) SubmitReplay(ctx context.Context, ref studied.ProtocolRef, idempotencyKey, definitionHash string) (*Trial, error) {
 	if err := ref.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", research.ErrProtocolInvalid, err)
 	}
 	if strings.TrimSpace(idempotencyKey) == "" {
 		return nil, fmt.Errorf("%w: replay 必须带幂等键", ErrResearchRejected)
+	}
+	if !isLowerHex64(definitionHash) {
+		return nil, fmt.Errorf("%w: replay 必须带 64 位小写 hex 的 definition_hash，实际 %q",
+			ErrResearchRejected, definitionHash)
 	}
 	if !c.Configured() {
 		return nil, fmt.Errorf("%w: orchestration research base URL 未装配：拒绝登记 trial（%s/%s）",
@@ -290,7 +297,7 @@ func (c *ResearchClient) SubmitReplay(ctx context.Context, ref studied.ProtocolR
 	}
 	path := "/api/research/protocols/" + url.PathEscape(ref.ProtocolID) + "/" + url.PathEscape(ref.Version) + "/replay"
 	raw, err := c.doRaw(ctx, c.orchestratorURL, "", http.MethodPost, path,
-		map[string]string{"idempotency_key": idempotencyKey})
+		map[string]string{"idempotency_key": idempotencyKey, "definition_hash": definitionHash})
 	if err != nil {
 		return nil, fmt.Errorf("登记 trial（%s/%s）失败: %w", ref.ProtocolID, ref.Version, err)
 	}
@@ -303,6 +310,10 @@ func (c *ResearchClient) SubmitReplay(ctx context.Context, ref studied.ProtocolR
 	}
 	if out.Attempt < 1 {
 		return nil, fmt.Errorf("%w: replay 回执的 attempt 必须从 1 起，实际 %d", ErrResearchRejected, out.Attempt)
+	}
+	if out.DefinitionHash != definitionHash {
+		return nil, fmt.Errorf("%w: replay 回执的 definition_hash=%q 与请求 %q 不一致（定义绑定失败）",
+			ErrResearchRejected, out.DefinitionHash, definitionHash)
 	}
 	return &out, nil
 }
@@ -437,6 +448,20 @@ func classifyResearchStatus(resp *http.Response) error {
 
 func isLowerHex32(s string) bool {
 	if len(s) != 32 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// isLowerHex64 与 orchestration 的 ValidateDefinitionHash 同口径：
+// 64 位小写 hex（sha256）。
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
 		return false
 	}
 	for _, r := range s {

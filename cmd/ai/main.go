@@ -83,6 +83,13 @@ func main() {
 	// 进程崩溃后没有任何存活者会收尾它们。把本进程启动前就已存在的 running
 	// 行标成 failed/orphan，观察面才不会永远显示「正在跑」。
 	reapExploreLeavings(context.Background(), aiStore, time.Now(), logger)
+	// F6：run 级台账同批收尸。只收 running 的 run 行不碰 experiments；
+	// 两者一起收，重启后「run 列表」与「尝试日志」才是同一套终态。
+	if n, err := aiStore.MarkInterruptedExploreRuns(context.Background(), time.Now(), aistore.ExploreRunInterruptedReason); err != nil {
+		logger.Warn().Err(err).Msg("failed to mark interrupted explore runs")
+	} else if n > 0 {
+		logger.Warn().Int64("runs", n).Msg("marked explore runs interrupted after restart")
+	}
 
 	// QT-17 S3-b：本进程只消费 token claims（kit/auth 解析 + 本仓角色常量），
 	// 不再经 bootstrap.InitAuth 借 core 连接池读 users 表。用户库留在 core。

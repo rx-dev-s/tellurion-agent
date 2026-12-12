@@ -19,7 +19,8 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | POST | `/api/explore/runs` | 启动一轮探索（实验循环），立即返回 `run_id` |
-| GET | `/api/explore/runs/{runID}` | 查状态（快照） |
+| GET | `/api/explore/runs/{runID}` | 查状态（快照；内存缺失时回退 `ai.explore_runs` 并标 `recovered=true`） |
+| GET | `/api/explore/runs` | run 台账列表（F6；`?limit=`，不含 `result` 大字段；未接台账 `503`） |
 | GET | `/api/explore/runs/{runID}/stream` | SSE 推状态（`progress` / `complete`） |
 | GET | `/api/explore/runs/{runID}/research-contexts` | 读回**已落库**的研究坐标（三态 present / legacy_unfrozen / invalid） |
 | POST | `/api/explore/runs/{runID}/stop` | 停止（只停调度，不 cancel 已开跑的回测） |
@@ -78,9 +79,9 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 **协议化研究（V3.0 M0-01）**：给出 `protocol_ref` 时，启动前从 orchestration 读回 `ResearchProtocol`、从 data 读回 `UniverseSpec`，并逐项校验：
 
 - `content_hash` 必须与已登记协议一致；不一致 → `409`（点名 `content_hash`）；协议/宇宙不存在 → `404`；
-- 请求的 `start_date` / `end_date` / `stock_pool` / `lookback_min` / `lookback_max` 只允许与冻结值一致（票池按集合逐项相等），任何覆盖 → `400` 并点名字段。**成本与参数空间没有请求字段**（`StartExploreRequest` 不收 `commission_rate` / `slippage_rate` / `parameter_space`），因此结构上不可覆盖；owner 侧 replay 的请求体同样只有 `idempotency_key` / `trial_id`，多传字段在传输层即 `400`；
+- 请求的 `start_date` / `end_date` / `stock_pool` / `lookback_min` / `lookback_max` 只允许与冻结值一致（票池按集合逐项相等），任何覆盖 → `400` 并点名字段。**成本与参数空间没有请求字段**（`StartExploreRequest` 不收 `commission_rate` / `slippage_rate` / `parameter_space`），因此结构上不可覆盖；owner 侧 replay 的请求体只有 `idempotency_key` / `definition_hash` / `trial_id?`，多传字段在传输层即 `400`；
 - `max_tries` 超过 `trial_budget.max_trials`（按 attempt 计数）→ `409` `trial_budget_exhausted`；owner 侧预算耗尽时 replay 同样 `409 trial_budget_exhausted`；
-- 每次尝试向 orchestration 登记一次 replay（幂等键 `run_id#seq`），返回的 `trial_id` 写进该次尝试的 `research_context`；登记失败则该次尝试失败可见（`error` 带服务端原文），不伪造坐标；
+- 每次尝试向 orchestration 登记一次 replay（幂等键 `run_id#seq`），并带上**定义身份** `definition_hash`：`sha256(冻结协议 [策略 / 参数 / 起止日 / seed / 数据快照坐标 / 协议 content_hash] + 本 attempt 参数覆盖)` 的 64 位小写 hex（F4）。orchestration 把定义绑到 trial 行**并在回执里原样返回**；本仓核对回执与请求一致，不一致即登记失败（不伪造坐标）。返回的 `trial_id` 写进该次尝试的 `research_context`；登记失败则该次尝试失败可见（`error` 带服务端原文）；
 - 读面/受理无凭证时 `401`（fail-closed，**无 loopback 匿名例外**）；协议读面未装配（`research_service.url` 为空）时带 `protocol_ref` 的请求 `503`。
 
 **owner 读面形状（2026-12-07 C2 联调定案）**：orchestration `GET /api/research/protocols/{id}/{version}` 与 data `GET /internal/research/universes/{id}/{version}` 给的是**身份 + `canonical`**（外加协议侧 `frozen_at`），不是契约对象本身。`pkg/ai/client` 把 `canonical` 原样还原成对象字节、补回 `content_hash` / `frozen_at` 两个派生字段（契约规定它们**不**参与 canonical；canonical 里若出现这两个键即判读面漂移并拒绝），再交契约的严格入口 `ParseResearchProtocol` / `ParseUniverseSpec`（未知字段拒绝 + `content_hash` 重算比对）。**本仓不重算 canonical、不自己算 hash**；读面缺 `canonical` / `content_hash` / `frozen_at` 一律拒绝，不按 ref 猜对象、不用当前时间伪造冻结时刻。
@@ -121,6 +122,10 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 
 `research_context`（`registration_mode` / `evidence_eligibility` / `protocol_ref` / `trial_id`，契约 `research.ResearchContext`）只作坐标，不承载结论。协议轮次为 `retrospective_replay` + 非 null 的 `protocol_ref`/`trial_id`；legacy 轮次**没有该对象**（`research_context` 为 null），轮次层 `registration_mode=legacy_unfrozen`。该对象同时写进每次 experiment 的 `params.research_context`；写回失败时该次尝试判失败，并记 `params.degraded.research_context=failed`。
 错误：`404` `run not found`。
+
+**重启回退（F6，2026-12-13）**：内存 map 里没有这个 `runID` 时，若台账已装配则读 `ai.explore_runs`；找到 ⇒ `200 {"run": <台账行>, "recovered": true}`（同一路径的形状多了 `recovered`，客户端不得把 `run.status` 当「当前在跑」），找不到 ⇒ `404`。`recovered=true` 的 `status` 只会是终态（`completed｜cancelled｜failed｜interrupted`）；`interrupted` 是启动期收尸写的，代表进程在 run 结束前退出，不是策略失败。
+
+**`GET /api/explore/runs`**（F6）— 响应 `200 {"runs": ExploreRun[]}`，按 `started_at` 倒序；`ExploreRun` 字段：`run_id` / `description` / `status` / `max_tries` / `attempts` / `admitted` / `error_message` / `started_at` / `finished_at` / `updated_at`（列表不含 `result`；单轮详情才有）。`limit` 非正整数 ⇒ `400`；台账未装配 ⇒ `503`（不返回空数组冒充「没跑过」）。
 
 **`GET /api/explore/runs/{runID}/stream`** — SSE；`progress` 的 payload 与上面的快照**同 JSON 形状**，跑完推一帧 `complete`；`404` 同快照端点。断线只停推，不取消 run。
 
@@ -260,6 +265,15 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 | `result_ref` | string | 否 | 结果坐标（如 `exp:123`） |
 
 响应 `201` 回显整条决策：`{"id": <int64>, "proposal_id": "...", "actor": "...", "intervention": "...", "adopted": <bool>, "claimed_confidence": <float>, "is_holdout": <bool>, "outcome_hit": <bool|null>, "result_ref": "..."}`；`409` 重复提案；`503` 台账未接。`outcome_hit` 非空时自动落 `resolved_at`。`is_holdout` 恒显式出现（`false` 也在），前端不靠缺省猜。
+
+**`POST /api/pipeline/adoption/{proposal_id}/resolve`**（F7，2026-12-13）— 事后回填一次结果：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `outcome_hit` | bool | 是 | 实际是否命中；**缺字段 ⇒ 400**（不得把「没填」当 `false` 伪造未命中） |
+| `result_ref` | string | 否 | 结果坐标；空则保留首次裁决时的值 |
+
+响应 `200` 回显整条决策（`outcome_hit` 非空、`resolved_at` 已落）。`404` proposal 不存在；`409` 已回填（`outcome_hit` 只能从「未知」变「已知」一次，不得事后翻转或重复计数）；`503` 台账未接。回填后 `GET /api/pipeline/calibration` 的 `sample_size` 才增长（`is_holdout=true` 的仍只进 holdout 桶）。
 
 **`GET /api/pipeline/calibration`** — 响应 `200`：
 

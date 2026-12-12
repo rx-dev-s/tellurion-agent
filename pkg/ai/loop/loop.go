@@ -149,6 +149,15 @@ type Config struct {
 	// 而不是控制器自己猜。留空 = 偏差维未评估（会在质疑清单里明说）。
 	Bias validation.BiasInput
 
+	// EconomicCost 是经济维使用的成本模型。调用方（协议轮次）必须显式传入
+	// 协议冻结的费率；零值会让校验器退回 A 股默认费率，那与协议口径不一致。
+	EconomicCost validation.CostModel
+
+	// GlobalTrialLedger 为 true 时，多重检验分母取**全历史**已落库尝试
+	//（ExperimentTrialStats(ctx, "")），而不是仅本 run（F6）。每轮 MaxTries
+	// 预算仍按本轮计数，两者不混用。
+	GlobalTrialLedger bool
+
 	// OnAttempt 在每次尝试结束后调用（P1-3）。成功失败都会调。
 	//
 	// 没有它，一轮几十上百次尝试在跑完之前完全是黑盒 —— 观察者既不知道
@@ -160,7 +169,10 @@ type Config struct {
 	// nil = 不启用研究坐标（既有行为，pipeline 不写 params.research_context）。
 	// 非 nil 时返回的坐标（契约类型）会写进该次 experiment；返回 error 则该次
 	// 尝试直接判失败并把原因放进 Attempt.Err —— 登记失败不得被静默忽略。
-	ResearchTrial func(ctx context.Context, seq int) (*studied.ResearchContext, error)
+	//
+	// params 是本次尝试的参数覆盖（与后面真正跑的参数同一份）：F4 之后
+	// orchestration 的 replay 需要「定义 hash」，而定义必须包含这组参数。
+	ResearchTrial func(ctx context.Context, seq int, params map[string]any) (*studied.ResearchContext, error)
 }
 
 // TrialCounter 提供某一轮已落库的尝试计数。
@@ -339,9 +351,13 @@ func (c *Controller) Run(ctx context.Context, cfg Config) (*RunResult, error) {
 	base := aistore.TrialStats{}
 	if c.counter != nil {
 		var err error
-		base, err = c.counter.ExperimentTrialStats(ctx, cfg.RunID)
+		scope := cfg.RunID
+		if cfg.GlobalTrialLedger {
+			scope = "" // 全历史账本：跨 run / 跨天 / 人工重试都进分母
+		}
+		base, err = c.counter.ExperimentTrialStats(ctx, scope)
 		if err != nil {
-			return nil, fmt.Errorf("读取 run %q 的已落库尝试计数失败: %w", cfg.RunID, err)
+			return nil, fmt.Errorf("读取尝试计数失败（scope=%q）: %w", scope, err)
 		}
 	}
 	observed := make([]Observation, 0, cfg.MaxTries)
@@ -389,7 +405,7 @@ func (c *Controller) Run(ctx context.Context, cfg Config) (*RunResult, error) {
 		// 坐标拿不到就照常跑并写日志，等于事后查不到这行属于哪份协议。
 		var rc *studied.ResearchContext
 		if cfg.ResearchTrial != nil {
-			got, err := cfg.ResearchTrial(ctx, seq)
+			got, err := cfg.ResearchTrial(ctx, seq, sug.Params)
 			if err != nil {
 				failed++
 				ra := Attempt{
@@ -469,6 +485,7 @@ func (c *Controller) Run(ctx context.Context, cfg Config) (*RunResult, error) {
 				FailedTrials: base.Failed + failed,
 				Neighbors:    history,
 				Bias:         cfg.Bias,
+				Cost:         cfg.EconomicCost,
 				Existing:     existing,
 			})
 			a.Verdict = &v

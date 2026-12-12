@@ -48,6 +48,7 @@ var Tables = []string{
 	"ai.adoption_ledger",
 	"ai.ai_costs",
 	"ai.explore_marks",
+	"ai.explore_runs",
 	"ai.mcp_tool_calls",
 	"ai.skill_runs",
 	"ai.experience",
@@ -309,6 +310,33 @@ var statements = []string{
 		created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_explore_marks_run ON ai.explore_marks(run_id, attempt_seq)`,
+
+	// explore_runs — F6：探索 run 的持久化台账。
+	//
+	// 为什么必须落库：运行态原本只在 handler 的内存 map 里，进程一重启，
+	// 「跑过哪几轮、当时在试什么、最后停在哪」全丢；ai.experiments 只有
+	// 单次尝试的行，拼不回一轮 run 的结论。
+	//
+	// 口径：
+	//   - status: running / completed / cancelled / failed / interrupted；
+	//     interrupted 是启动期收尸写的（进程崩了，不可能再有人收尾）；
+	//   - attempts 是本轮落库的尝试数（成功 + 失败），与实验账本对得上；
+	//   - result 是本轮 RunResult 的 JSON 快照（可空；体积大但一轮一份）；
+	//   - 不设外键：ai.experiments 里可以没有本轮的行（0 次尝试就失败）。
+	`CREATE TABLE IF NOT EXISTS ai.explore_runs (
+		run_id        VARCHAR(64)  PRIMARY KEY,
+		description   TEXT         NOT NULL DEFAULT '',
+		status        VARCHAR(16)  NOT NULL CHECK (status IN ('running','completed','cancelled','failed','interrupted')),
+		max_tries     INT          NOT NULL DEFAULT 0,
+		attempts      INT          NOT NULL DEFAULT 0,
+		admitted      BOOLEAN      NOT NULL DEFAULT FALSE,
+		error_message TEXT         NOT NULL DEFAULT '',
+		result        JSONB,
+		started_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+		finished_at   TIMESTAMPTZ,
+		updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_explore_runs_started ON ai.explore_runs(started_at DESC)`,
 
 	// mcp_tool_calls — V-39.P5（E-V39-4）：MCP 工具调用的审计流水。
 	//

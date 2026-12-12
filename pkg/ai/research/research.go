@@ -14,6 +14,9 @@
 package research
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -106,6 +109,60 @@ func BuildPlan(p *studied.ResearchProtocol, u *studied.UniverseSpec) (*Plan, err
 		WFAPlan:      p.WFAPlan,
 		PurgeEmbargo: p.PurgeEmbargo,
 	}, nil
+}
+
+// DefinitionHash 计算一次尝试的**策略定义身份**（64 位小写 hex）。
+//
+// F4：orchestration 的 replay 必须携带定义身份，否则 trial 与「到底在重放
+// 哪份定义」脱钩。身份口径 = 冻结协议（策略 / 冻结参数 / 起止日 / seed /
+// 数据快照坐标 / 协议 content_hash） + 本次尝试的参数覆盖；两者任一变化都是
+// 另一份定义（换定义 ≠ 重试）。
+//
+// 为什么不用协议 content_hash 一个值：协议只冻结了 base_run_spec，探索轮次
+// 会在 parameter_space 内产生不同参数；只认协议 hash 会让所有尝试共享一个
+// 「定义」，事后无法证明 replay 重放的是哪组参数。
+func (p *Plan) DefinitionHash(attemptParams map[string]any) (string, error) {
+	if p == nil || p.Protocol == nil {
+		return "", fmt.Errorf("%w: 协议为空，无法计算定义 hash", ErrProtocolInvalid)
+	}
+	frozenParams := make(map[string]string, len(p.Protocol.BaseRunSpec.StrategyParams))
+	for k, v := range p.Protocol.BaseRunSpec.StrategyParams {
+		frozenParams[k] = v.Text()
+	}
+	view := struct {
+		ProtocolContentHash string            `json:"protocol_content_hash"`
+		Strategy            string            `json:"strategy"`
+		StrategyParams      map[string]string `json:"strategy_params"`
+		StartDate           string            `json:"start_date"`
+		EndDate             string            `json:"end_date"`
+		Seed                int64             `json:"seed"`
+		DatasetIdentity     string            `json:"dataset_identity"`
+		DataVersion         *string           `json:"data_version"`
+		SnapshotSource      string            `json:"snapshot_source"`
+		AttemptParams       map[string]any    `json:"attempt_params"`
+	}{
+		ProtocolContentHash: p.Protocol.ContentHash,
+		Strategy:            p.Protocol.BaseRunSpec.Strategy,
+		StrategyParams:      frozenParams,
+		StartDate:           p.Protocol.BaseRunSpec.StartDate,
+		EndDate:             p.Protocol.BaseRunSpec.EndDate,
+		Seed:                p.Protocol.BaseRunSpec.Seed,
+		DatasetIdentity:     p.Protocol.SnapshotRef.DatasetIdentity,
+		DataVersion:         p.Protocol.SnapshotRef.DataVersion,
+		SnapshotSource:      p.Protocol.SnapshotRef.Source,
+		AttemptParams:       attemptParams,
+	}
+	if view.AttemptParams == nil {
+		view.AttemptParams = map[string]any{}
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		return "", fmt.Errorf("%w: 序列化定义失败: %w", ErrProtocolInvalid, err)
+	}
+	// 标准库 sha256：本仓 pin v0.25.1 尚未含 contracts:canonical（v0.26.0 起
+	// 才有），不为一个内部身份值抬契约版本。编排层只把它当不透明 64-hex 记账。
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // ProtocolRef 返回协议的线上坐标（契约类型，直接用于 replay 与读面）。

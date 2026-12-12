@@ -51,6 +51,7 @@ var agentOwnedTables = map[string]string{
 	"ai.adoption_ledger":      "AGENT-INTERVENTION-ADOPTION-LEDGER：干预/采纳台账与 holdout 对账集。core 从未有过采纳决策表，无 core 列可对拍。",
 	"ai.ai_costs":             "AGENT-LLM-BUDGET-GATE：P1-14 日成本表的真写者。core 从未落过该表（原设计也只有进程内 map），无 core 列可对拍。",
 	"ai.explore_marks":        "AGENT-EXPLORE-INTERVENTIONS：explore 结果流上的人工标记（derive/promote），轻量标注不是裁决。core 从未有过该表，无 core 列可对拍。",
+	"ai.explore_runs":         "F6：探索 run 级台账（状态 / 尝试数 / 结果快照），回答「这一轮是什么、停在哪」。core 只有单次实验行，从未有过 run 台账，无 core 列可对拍。",
 	"ai.mcp_tool_calls":       "V-39.P5（E-V39-4）：MCP 工具调用的审计流水（成败都记、只落入参摘要）。core 无 MCP 面，从未有过该表，无 core 列可对拍。",
 	"ai.skill_runs":           "V-40.P6（E-V40-4）：技能调用审计流水（成败都记、只落摘要与版本坐标）。core 无 Skill 契约面，从未有过该表，无 core 列可对拍。",
 	"ai.experience":           "V-41 P4/P5 持久化腿：经验记忆（provenance / claim_key / 解释准入；过期与矛盾召回时报出）。core 从未有过经验库，无 core 列可对拍。",

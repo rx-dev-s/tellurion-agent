@@ -195,3 +195,24 @@ func TestEconomic_ProbabilityIsNotNaiveNetPositive(t *testing.T) {
 		t.Fatalf("勉强覆盖成本的策略不该给出 %.3f 这么高的概率", marginal.Probability)
 	}
 }
+
+// TestEconomic_NetReturnInputIsNotDoubleCharged 钉住 F6：
+// 回测 TotalReturn 已扣成本；当 ReturnIsNet=true 时不得再扣一次。
+func TestEconomic_NetReturnInputIsNotDoubleCharged(t *testing.T) {
+	net := 0.08
+	cost := DefaultAShareCostModel()
+	got := ValidateEconomic(EconomicInput{
+		GrossReturn: net, Turnover: 20, Periods: 252, AvgTradeValue: 100_000,
+		Cost: cost, ReturnIsNet: true,
+	})
+
+	if math.Abs(got.NetReturn-net) > 1e-12 {
+		t.Fatalf("净收益必须等于引擎口径输入 %.4f，实际 %.4f（重复扣费了？）", net, got.NetReturn)
+	}
+	if got.GrossReturn <= net {
+		t.Fatalf("毛收益必须加回成本后高于净收益：毛 %.4f 净 %.4f", got.GrossReturn, got.NetReturn)
+	}
+	if math.Abs(got.GrossReturn-(net+got.TotalCost)) > 1e-12 {
+		t.Fatalf("毛收益 = 净收益 + 成本：期望 %.6f，实际 %.6f", net+got.TotalCost, got.GrossReturn)
+	}
+}

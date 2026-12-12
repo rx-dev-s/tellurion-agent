@@ -32,6 +32,21 @@ import (
 	"tellurion-agent/pkg/aistore"
 )
 
+// exploreEconomicCost 把冻结协议的成本口径映射成经济维的成本模型。
+//
+// 协议只冻结佣金与滑点；印花税 / 过户费 / 最低佣金沿用 A 股默认值（它们
+// 是交易所规则，不是策略参数）。legacy 轮次没有协议 ⇒ 返回零值，校验器会
+// 退回默认费率并在质疑清单里明说「未指定成本模型」。
+func exploreEconomicCost(plan *research.Plan) validation.CostModel {
+	if plan == nil || plan.Protocol == nil {
+		return validation.CostModel{}
+	}
+	cost := validation.DefaultAShareCostModel()
+	cost.CommissionRate = plan.Protocol.BaseRunSpec.CommissionRate
+	cost.SlippageRate = plan.Protocol.BaseRunSpec.SlippageRate
+	return cost
+}
+
 // experimentReaper 是启动期收尸的能力面。*aistore.Store 满足它。
 type experimentReaper interface {
 	ReapRunningExperimentsBefore(ctx context.Context, before time.Time, reason string) (int64, error)
@@ -143,6 +158,10 @@ type ExploreHandler struct {
 	// nil = 未装配：读面 503，不给一个看起来正常的空数组。
 	contexts researchContextReader
 
+	// runStore 是探索 run 的持久化台账（F6）。nil = 未装配：run 只活在内存，
+	// 重启即丢（legacy 行为）；生产装配必须接上 *aistore.Store。
+	runStore exploreRunStore
+
 	mu   sync.Mutex
 	runs map[string]*exploreRun
 }
@@ -157,8 +176,15 @@ type exploreMarkSink interface {
 	InsertExploreMark(ctx context.Context, m aistore.ExploreMark) (aistore.ExploreMark, error)
 }
 
-// researchSource 是 V3.0 M0-01 的协议读面 + replay 受理面。
-//
+// exploreRunStore 是探索 run 的持久化台账（F6）。*aistore.Store 满足它。
+type exploreRunStore interface {
+	StartExploreRun(ctx context.Context, run aistore.ExploreRun) error
+	FinishExploreRun(ctx context.Context, runID, status string, attempts int, admitted bool, errMsg string, result json.RawMessage) error
+	ListExploreRuns(ctx context.Context, limit int) ([]aistore.ExploreRun, error)
+	GetExploreRun(ctx context.Context, runID string) (aistore.ExploreRun, error)
+}
+
+// researchSource 是 V3.0 M0-01 的协议读面 + replay 受理面。//
 // 形状走 `tellurion-contracts/research`：*client.ResearchClient 满足它；测试
 // 注入 httptest 驱动的真客户端，或直接注入替身。凭证由客户端自己按 ctx/服务
 // token 解析，handler 只负责把入站 JWT 放进 ctx —— 无凭证时客户端 fail-closed，
@@ -166,7 +192,7 @@ type exploreMarkSink interface {
 type researchSource interface {
 	GetProtocol(ctx context.Context, ref studied.ProtocolRef) (*studied.ResearchProtocol, error)
 	GetUniverse(ctx context.Context, ref studied.SpecRef) (*studied.UniverseSpec, error)
-	SubmitReplay(ctx context.Context, ref studied.ProtocolRef, idempotencyKey string) (*client.Trial, error)
+	SubmitReplay(ctx context.Context, ref studied.ProtocolRef, idempotencyKey, definitionHash string) (*client.Trial, error)
 }
 
 // biasInput 组装这一轮的偏差维输入（P2-4）。
@@ -394,6 +420,8 @@ func (h *ExploreHandler) RegisterExploreRoutes(router *gin.RouterGroup) {
 	g := router.Group("/explore")
 	{
 		g.POST("/runs", h.Start)
+		// F6：run 台账列表（重启后仍可查「跑过哪几轮、最后停在哪」）。
+		g.GET("/runs", h.ListRuns)
 		g.GET("/runs/:runID", h.Status)
 		g.GET("/runs/:runID/stream", h.Stream)
 		// 已落库研究坐标的历史读面（V3.0 M0 消费腿）：三态 present /
@@ -458,6 +486,11 @@ func registerExploreRoutes(router *gin.Engine, runner pipeline.BacktestRunner, s
 	// 已落库研究坐标的历史读面同源：接不上就 503，不给空数组冒充「没有坐标」。
 	if rc, ok := sink.(researchContextReader); ok {
 		handler.contexts = rc
+	}
+	// F6：run 台账持久化同源；接不上则维持内存态（dev/测试可接受，
+	// 生产装配根是 *aistore.Store，不存在「接不上」）。
+	if rs, ok := sink.(exploreRunStore); ok {
+		handler.runStore = rs
 	}
 	// 因果维要真调一次模型：没配 key 就不配叙述者，那一维老老实实记成
 	// 未评估。配了却调不通也一样 —— ValidateCausal 返回的错误只记日志，
@@ -658,6 +691,18 @@ func (h *ExploreHandler) Start(c *gin.Context) {
 		run.registrationMode = research.LegacyUnfrozen
 	}
 	log.Printf("explore run %s: proposer=%s seed=%d", runID, proposerName, seed)
+	// F6：先把 run 落库再起 goroutine。落库失败就拒绝启动 —— 一个跑起来
+	// 却查不到的 run，重启后只剩一堆无主的尝试行。
+	if h.runStore != nil {
+		if err := h.runStore.StartExploreRun(c.Request.Context(), aistore.ExploreRun{
+			RunID: runID, Description: req.Description,
+			Status: aistore.ExploreRunStatusRunning, MaxTries: req.MaxTries,
+		}); err != nil {
+			cancel()
+			httpserver.Error(c, http.StatusInternalServerError, err)
+			return
+		}
+	}
 	h.mu.Lock()
 	h.runs[runID] = run
 	h.mu.Unlock()
@@ -666,7 +711,11 @@ func (h *ExploreHandler) Start(c *gin.Context) {
 		defer func() {
 			run.mu.Lock()
 			run.done = true
+			attempts := len(run.attempts)
 			run.mu.Unlock()
+			// F6：收尾落库放在 defer 里 —— 委员会拒绝、协议失败、主动 stop
+			// 都会走到这里，不允许任何一条退出路径留下永远 running 的 run。
+			h.persistExploreRunFinish(ctx, runID, run.result, run.err, attempts)
 		}()
 		out, err := run.ctrl.Run(ctx, loop.Config{
 			RunID:       runID,
@@ -676,16 +725,27 @@ func (h *ExploreHandler) Start(c *gin.Context) {
 			StartDate:   startDate,
 			EndDate:     endDate,
 			StockPool:   pool,
+			// F6：多重检验分母取全历史账本（跨 run / 跨天 / 人工重试）。
+			GlobalTrialLedger: true,
+			// F6：成本口径必须来自冻结协议，而不是校验器里的 A 股默认费率。
+			EconomicCost: exploreEconomicCost(plan),
 			// M0-01：每次尝试都带研究坐标。legacy 轮次也带（标 legacy_unfrozen）；
 			// 协议轮次在跑前向 orchestration 登记 trial，失败则该次尝试失败可见。
-			ResearchTrial: func(callCtx context.Context, seq int) (*studied.ResearchContext, error) {
+			ResearchTrial: func(callCtx context.Context, seq int, params map[string]any) (*studied.ResearchContext, error) {
 				if plan == nil {
 					// legacy/unfrozen：契约没有这一态，因此不写研究坐标；
 					// 轮次读面单独标 legacy_unfrozen。
 					return nil, nil
 				}
+				// F4：replay 必须带回「这次重放的到底是哪份定义」。定义身份 =
+				// 冻结协议 + 本 attempt 的参数覆盖；orchestration 会把它绑到
+				// trial 行并在回执里返回，供事后核对。
+				definitionHash, err := plan.DefinitionHash(params)
+				if err != nil {
+					return nil, err
+				}
 				trial, err := h.research.SubmitReplay(callCtx, plan.ProtocolRef(),
-					fmt.Sprintf("%s#%d", runID, seq))
+					fmt.Sprintf("%s#%d", runID, seq), definitionHash)
 				if err != nil {
 					return nil, err
 				}
@@ -907,10 +967,82 @@ func (h *ExploreHandler) Status(c *gin.Context) {
 	run, ok := h.runs[runID]
 	h.mu.Unlock()
 	if !ok {
+		// F6：进程重启后内存里没有这一轮，但库里可能有。读回持久化台账，
+		// 显式标 recovered=true —— 不把它伪装成「正在跑」或「从未存在」。
+		if h.runStore != nil {
+			rec, err := h.runStore.GetExploreRun(c.Request.Context(), runID)
+			switch {
+			case err == nil:
+				c.JSON(http.StatusOK, gin.H{"run": rec, "recovered": true})
+				return
+			case errors.Is(err, aistore.ErrExploreRunNotFound):
+				// 落到下面的 404。
+			default:
+				httpserver.Error(c, http.StatusInternalServerError, err)
+				return
+			}
+		}
 		httpserver.Fail(c, http.StatusNotFound, "run not found")
 		return
 	}
 	c.JSON(http.StatusOK, h.statusOf(runID, run))
+}
+
+// ListRuns 返回 run 台账（F6）：重启后仍能看见「跑过哪几轮、最后停在哪」。
+func (h *ExploreHandler) ListRuns(c *gin.Context) {
+	if h.runStore == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable, "explore run ledger not configured")
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			httpserver.Fail(c, http.StatusBadRequest, "invalid limit: must be a positive integer")
+			return
+		}
+		limit = n
+	}
+	runs, err := h.runStore.ListExploreRuns(c.Request.Context(), limit)
+	if err != nil {
+		httpserver.Error(c, http.StatusInternalServerError, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"runs": runs})
+}
+
+// persistExploreRunFinish 把一轮 run 的终态写进台账。
+//
+// 用独立的 context：触发收尾的 ctx 可能已被 cancel（stop），拿它写库会直接失败。
+func (h *ExploreHandler) persistExploreRunFinish(runCtx context.Context, runID string, out *loop.RunResult, runErr error, attempts int) {
+	if h.runStore == nil {
+		return
+	}
+	status := aistore.ExploreRunStatusCompleted
+	switch {
+	case runErr != nil && errors.Is(runErr, context.Canceled):
+		status = aistore.ExploreRunStatusCancelled
+	case runErr != nil:
+		status = aistore.ExploreRunStatusFailed
+	case runCtx.Err() != nil:
+		status = aistore.ExploreRunStatusCancelled
+	}
+	admitted := out != nil && out.Admission != nil && out.Admission.Passed()
+	var payload json.RawMessage
+	if out != nil {
+		if raw, err := json.Marshal(out); err == nil {
+			payload = raw
+		}
+	}
+	errMsg := ""
+	if runErr != nil {
+		errMsg = runErr.Error()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.runStore.FinishExploreRun(ctx, runID, status, attempts, admitted, errMsg, payload); err != nil {
+		log.Printf("explore run %s: 收尾落库失败（run 保持 running，需启动收尸）：%v", runID, err)
+	}
 }
 
 // statusOf 持 run.mu 取一份当前快照。轮询端点与 SSE 共用它，保证两条路推出去

@@ -25,6 +25,8 @@ type ExperimentCounter interface {
 type AdoptionLedger interface {
 	InsertAdoptionDecision(ctx context.Context, d aistore.AdoptionDecision) (int64, error)
 	ListAdoptionLedger(ctx context.Context) ([]aistore.AdoptionDecision, error)
+	// ResolveAdoptionDecision 回填结果（outcome_hit）；同一 proposal 只允许一次。
+	ResolveAdoptionDecision(ctx context.Context, proposalID string, outcomeHit bool, resultRef string) (aistore.AdoptionDecision, error)
 }
 
 // PipelineHandler handles pipeline-related HTTP requests
@@ -167,6 +169,7 @@ func (h *PipelineHandler) RegisterPipelineRoutes(router *gin.RouterGroup) {
 		pipeline.GET("/jobs/:id", h.GetPipelineJob)
 		pipeline.GET("/experiments/count", h.GetExperimentCount)
 		pipeline.POST("/adoption", h.RecordAdoptionDecision)
+		pipeline.POST("/adoption/:proposal_id/resolve", h.ResolveAdoptionDecision)
 		pipeline.GET("/calibration", h.GetCalibration)
 	}
 }
@@ -269,6 +272,58 @@ func (h *PipelineHandler) RecordAdoptionDecision(c *gin.Context) {
 		"outcome_hit":        req.OutcomeHit,
 		"result_ref":         strings.TrimSpace(req.ResultRef),
 	})
+}
+
+// adoptionResolveRequest 是「结果回填」的写入请求。
+//
+// outcome_hit 用指针：缺字段与显式 false 必须区分——把「没填」当成 false
+// 会伪造一次「未命中」。
+type adoptionResolveRequest struct {
+	OutcomeHit *bool  `json:"outcome_hit" binding:"required"`
+	ResultRef  string `json:"result_ref"`
+}
+
+// ResolveAdoptionDecision 回填一次采纳决策的实际结果（F7）。
+//
+// 只对已写、尚未回填（outcome_hit IS NULL）的 proposal 生效一次；回填后
+// `/api/pipeline/calibration` 的 sample_size 才会增长。
+// @Summary      Resolve one adoption decision with its outcome
+// @Description  Sets outcome_hit/resolved_at exactly once for an existing proposal; duplicate resolve ⇒ 409
+// @Tags         AI Pipeline
+// @Accept       json
+// @Produce      json
+// @Success      200  {object}  aistore.AdoptionDecision
+// @Failure      400  {object}  map[string]string
+// @Failure      404  {object}  map[string]string "proposal not found"
+// @Failure      409  {object}  map[string]string "already resolved"
+// @Failure      503  {object}  map[string]string "ledger not configured"
+// @Router       /pipeline/adoption/{proposal_id}/resolve [post]
+func (h *PipelineHandler) ResolveAdoptionDecision(c *gin.Context) {
+	if h.ledger == nil {
+		httpserver.Fail(c, http.StatusServiceUnavailable, "adoption ledger not configured")
+		return
+	}
+	proposalID := strings.TrimSpace(c.Param("proposal_id"))
+	if proposalID == "" {
+		httpserver.Fail(c, http.StatusBadRequest, "invalid request: proposal_id is required")
+		return
+	}
+	var req adoptionResolveRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		httpserver.Wrap(c, http.StatusBadRequest, err, "invalid request: ")
+		return
+	}
+	decision, err := h.ledger.ResolveAdoptionDecision(c.Request.Context(), proposalID, *req.OutcomeHit, strings.TrimSpace(req.ResultRef))
+	switch {
+	case err == nil:
+		c.JSON(http.StatusOK, decision)
+	case errors.Is(err, aistore.ErrAdoptionNotFound):
+		httpserver.Fail(c, http.StatusNotFound, "adoption decision not found for this proposal_id")
+	case errors.Is(err, aistore.ErrAdoptionAlreadyResolved):
+		httpserver.Fail(c, http.StatusConflict, "adoption decision already resolved")
+	default:
+		httpserver.Error(c, http.StatusInternalServerError, err)
+	}
 }
 
 // GetCalibration 返回校准误差与 holdout 命中率。

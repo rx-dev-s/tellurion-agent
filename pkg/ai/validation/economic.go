@@ -78,6 +78,13 @@ type EconomicInput struct {
 	// 之所以不让零值代表「不收费」：现实中不存在零成本交易，让人忘传
 	// 就拿到一个全零的假结果，比悄悄用默认费率危险得多。
 	Cost CostModel
+
+	// ReturnIsNet 表示 GrossReturn 已经是**扣过成本**的净值（回测引擎口径）。
+	//
+	// 回测引擎的 TotalReturn 已经含佣金/滑点/印花税；把它当毛收益再扣一次
+	// 成本是双重扣费（F6）。为 true 时校验器先把成本加回去得到毛收益，
+	// 再按同一套公式计算净收益与盈亏平衡线 —— 净收益恒等于输入值，不重复扣。
+	ReturnIsNet bool
 }
 
 // CostBreakdown 把总成本拆开，让人看清钱花在哪一项上。
@@ -188,13 +195,19 @@ func ValidateEconomic(in EconomicInput) EconomicResult {
 	}
 	res.TotalCost = res.CostBreakdown.Commission + res.CostBreakdown.StampDuty +
 		res.CostBreakdown.TransferFee + res.CostBreakdown.Slippage
-	res.NetReturn = in.GrossReturn - res.TotalCost
+	if in.ReturnIsNet {
+		// 输入已扣费：把成本加回去得到毛收益口径，净收益保持输入值。
+		res.GrossReturn = in.GrossReturn + res.TotalCost
+		res.NetReturn = in.GrossReturn
+	} else {
+		res.NetReturn = in.GrossReturn - res.TotalCost
+	}
 
-	if in.GrossReturn != 0 {
-		res.CostShare = res.TotalCost / math.Abs(in.GrossReturn)
+	if res.GrossReturn != 0 {
+		res.CostShare = res.TotalCost / math.Abs(res.GrossReturn)
 	}
 	if roundTripRate > 0 {
-		res.BreakEvenTurnover = in.GrossReturn / (years * roundTripRate)
+		res.BreakEvenTurnover = res.GrossReturn / (years * roundTripRate)
 	}
 
 	res.Probability = economicProbability(res)
@@ -235,7 +248,7 @@ func economicChallenges(in EconomicInput, r EconomicResult, minCommApplies, usin
 			Message: fmt.Sprintf(
 				"扣费后不赚钱：毛 %.2f%%，成本 %.2f%%（年换手 %.1f 倍 × %d 个交易日），"+
 					"净 %.2f%%。这个策略的收益全在手续费里。",
-				in.GrossReturn*100, r.TotalCost*100, in.Turnover, in.Periods, r.NetReturn*100),
+				r.GrossReturn*100, r.TotalCost*100, in.Turnover, in.Periods, r.NetReturn*100),
 		})
 	} else if r.CostShare > 0.5 {
 		cs = append(cs, Challenge{
@@ -244,7 +257,7 @@ func economicChallenges(in EconomicInput, r EconomicResult, minCommApplies, usin
 			Message: fmt.Sprintf(
 				"成本吃掉了 %.0f%% 的毛收益（成本 %.2f%% / 毛 %.2f%%），净只剩 %.2f%% —— "+
 					"这么薄的余量，成本估计差一点结论就翻转。",
-				r.CostShare*100, r.TotalCost*100, in.GrossReturn*100, r.NetReturn*100),
+				r.CostShare*100, r.TotalCost*100, r.GrossReturn*100, r.NetReturn*100),
 		})
 	} else if r.CostShare > 0.25 {
 		cs = append(cs, Challenge{

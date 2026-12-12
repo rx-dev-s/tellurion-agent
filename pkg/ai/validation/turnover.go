@@ -125,6 +125,9 @@ func ValidateEconomicFromBacktest(r *domain.BacktestResult, cost CostModel) (Eco
 		Periods:       to.Periods,
 		AvgTradeValue: to.AvgTradeValue,
 		Cost:          cost,
+		// F6：引擎的 TotalReturn 已扣佣金/滑点/印花税；再当毛收益扣一次是
+		// 双重扣费。校验器内部会先把成本加回，得到同一口径的毛收益。
+		ReturnIsNet: true,
 	})
 
 	// 换手率是从成交额反推的，把近似前提如实写进质疑清单。

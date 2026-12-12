@@ -213,7 +213,20 @@ func newResearchStub(t *testing.T) (*researchStub, string) {
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/replay"):
-			_, _ = w.Write([]byte(s.replay))
+			// F4：回执必须带 definition_hash。默认替身把请求里的 hash 原样
+			// 回显（真实编排行为）；负例 body 缺该键时同样补上，避免把
+			// 「回执缺 hash」与「trial_id 非法」两类失败混在一起。
+			var resp map[string]any
+			_ = json.Unmarshal([]byte(s.replay), &resp)
+			if _, ok := resp["definition_hash"]; !ok {
+				var req map[string]any
+				_ = json.Unmarshal(s.lastBody, &req)
+				if h, ok := req["definition_hash"]; ok {
+					resp["definition_hash"] = h
+				}
+			}
+			out, _ := json.Marshal(resp)
+			_, _ = w.Write(out)
 		case strings.HasPrefix(r.URL.Path, "/api/research/protocols/"):
 			_, _ = w.Write(s.protocol)
 		case strings.HasPrefix(r.URL.Path, "/internal/research/universes/"):
@@ -438,7 +451,7 @@ func TestResearchClient_UnconfiguredBaseURLIsUnavailable(t *testing.T) {
 	}
 	_, err = c.SubmitReplay(context.Background(), studied.ProtocolRef{
 		ProtocolID: p.ProtocolID, Version: p.Version, ContentHash: p.ContentHash,
-	}, "k")
+	}, "k", strings.Repeat("a", 64))
 	if !errors.Is(err, ErrResearchUnavailable) {
 		t.Fatalf("未装配时 replay 也必须 ErrResearchUnavailable，got %v", err)
 	}
@@ -546,12 +559,17 @@ func TestResearchClient_SubmitReplayWireShape(t *testing.T) {
 	p := fixtureProtocol(t, u)
 	ref := studied.ProtocolRef{ProtocolID: p.ProtocolID, Version: p.Version, ContentHash: p.ContentHash}
 
-	trial, err := c.SubmitReplay(context.Background(), ref, "run-1#0")
+	const definitionHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	trial, err := c.SubmitReplay(context.Background(), ref, "run-1#0", definitionHash)
 	if err != nil {
 		t.Fatalf("SubmitReplay: %v", err)
 	}
 	if trial.TrialID != testTrialID || trial.Attempt != 1 {
 		t.Errorf("trial 回执不对: %+v", trial)
+	}
+	if trial.DefinitionHash != definitionHash {
+		t.Errorf("回执必须原样带回 definition_hash，got %q", trial.DefinitionHash)
 	}
 	if trial.ParentJobID == nil || *trial.ParentJobID != "wf-job-1" {
 		t.Errorf("parent_job_id 必须原样透出: %+v", trial)
@@ -567,7 +585,7 @@ func TestResearchClient_SubmitReplayWireShape(t *testing.T) {
 	if err := json.Unmarshal(stub.lastBody, &body); err != nil {
 		t.Fatalf("replay 请求体不是 JSON: %v（原文 %q）", err, stub.lastBody)
 	}
-	if v := wireKeyViolations("replay", body, []string{"idempotency_key"}); len(v) > 0 {
+	if v := wireKeyViolations("replay", body, []string{"idempotency_key", "definition_hash"}); len(v) > 0 {
 		t.Errorf("replay 请求体键集合不符：%s", strings.Join(v, "；"))
 	}
 	if v := goFieldNameViolations("replay", body); len(v) > 0 {
@@ -575,6 +593,43 @@ func TestResearchClient_SubmitReplayWireShape(t *testing.T) {
 	}
 	if body["idempotency_key"] != "run-1#0" {
 		t.Errorf("idempotency_key = %v", body["idempotency_key"])
+	}
+	if body["definition_hash"] != definitionHash {
+		t.Errorf("definition_hash = %v，want %q", body["definition_hash"], definitionHash)
+	}
+}
+
+// TestResearchClient_SubmitReplayRejectsBadDefinitionHash：本地 fail-closed，
+// 不把非法定义身份发到编排层。
+func TestResearchClient_SubmitReplayRejectsBadDefinitionHash(t *testing.T) {
+	stub, url := newResearchStub(t)
+	c := NewResearchClient(url, url, "", WithBearerToken("t"))
+	ref := studied.ProtocolRef{ProtocolID: "rp-momentum", Version: "v1", ContentHash: strings.Repeat("1", 64)}
+
+	for _, bad := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("z", 64)} {
+		if _, err := c.SubmitReplay(context.Background(), ref, "k", bad); err == nil {
+			t.Fatalf("definition_hash=%q 必须被本地拒绝", bad)
+		}
+	}
+	if atomic.LoadInt32(&stub.hits) != 0 {
+		t.Fatal("非法定义身份不得发出任何网络请求")
+	}
+}
+
+// TestResearchClient_SubmitReplayRejectsDefinitionMismatch：服务端回执的
+// 定义身份与请求不一致 ⇒ 拒绝（定义绑定失败不得被当成成功受理）。
+func TestResearchClient_SubmitReplayRejectsDefinitionMismatch(t *testing.T) {
+	stub, url := newResearchStub(t)
+	stub.replay = `{"trial_id":"` + testTrialID + `","attempt":1,"parent_job_id":"wf-job-1","run_id":null,"definition_hash":"` + strings.Repeat("b", 64) + `"}`
+	c := NewResearchClient(url, url, "", WithBearerToken("t"))
+	ref := studied.ProtocolRef{ProtocolID: "rp-momentum", Version: "v1", ContentHash: strings.Repeat("1", 64)}
+
+	_, err := c.SubmitReplay(context.Background(), ref, "k", strings.Repeat("a", 64))
+	if !errors.Is(err, ErrResearchRejected) {
+		t.Fatalf("定义身份不一致必须映射成 ErrResearchRejected，got %v", err)
+	}
+	if !strings.Contains(err.Error(), "definition_hash") {
+		t.Errorf("错误必须点名 definition_hash，got %v", err)
 	}
 }
 
@@ -591,7 +646,7 @@ func TestResearchClient_SubmitReplayRejectsBadTrialID(t *testing.T) {
 			stub.replay = tt.body
 			c := NewResearchClient(url, url, "", WithBearerToken("t"))
 			ref := studied.ProtocolRef{ProtocolID: "rp-momentum", Version: "v1", ContentHash: strings.Repeat("1", 64)}
-			if _, err := c.SubmitReplay(context.Background(), ref, "k"); err == nil {
+			if _, err := c.SubmitReplay(context.Background(), ref, "k", strings.Repeat("a", 64)); err == nil {
 				t.Fatal("非法回执必须拒绝")
 			}
 		})
@@ -606,7 +661,7 @@ func TestResearchClient_ReplayFailureIsVisible(t *testing.T) {
 	c := NewResearchClient(url, url, "", WithBearerToken("t"))
 
 	ref := studied.ProtocolRef{ProtocolID: "rp-momentum", Version: "v1", ContentHash: strings.Repeat("1", 64)}
-	_, err := c.SubmitReplay(context.Background(), ref, "k")
+	_, err := c.SubmitReplay(context.Background(), ref, "k", strings.Repeat("a", 64))
 	if err == nil {
 		t.Fatal("replay 500 必须变成 error")
 	}

@@ -70,3 +70,41 @@ func TestStore_ReapRunningExperimentsBefore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "重复收尸不得再改任何行")
 }
+
+// TestStore_ExperimentTrialStats_GlobalLedger 是真库腿（F6）：
+// runID="" 必须统计**全部**历史行（跨 run），而不是只看当前 run。
+func TestStore_ExperimentTrialStats_GlobalLedger(t *testing.T) {
+	store, closePool := connectTestStore(t)
+	defer closePool()
+	ctx := context.Background()
+
+	const runA, runB = "itest_stats_a", "itest_stats_b"
+	cleanup := func() {
+		_, _ = store.pool.Exec(ctx, "DELETE FROM ai.experiments WHERE run_id IN ($1,$2)", runA, runB)
+	}
+	cleanup()
+	defer cleanup()
+
+	before, err := store.ExperimentTrialStats(ctx, "")
+	require.NoError(t, err)
+
+	for i, run := range []string{runA, runA, runB} {
+		id, err := store.InsertExperiment(ctx, &Experiment{RunID: run, Seq: i, Hypothesis: "stats"})
+		require.NoError(t, err)
+		if i == 2 {
+			require.NoError(t, store.CompleteExperiment(ctx, id, &ExperimentMetrics{SharpeRatio: 1}, "boom"))
+		}
+	}
+
+	after, err := store.ExperimentTrialStats(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, before.Total+3, after.Total, "全历史账本必须跨 run 计入")
+	assert.Equal(t, before.Failed+1, after.Failed, "失败行也必须进分母")
+
+	a, err := store.ExperimentTrialStats(ctx, runA)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), a.Total, "单 run 口径只数本 run")
+	b, err := store.ExperimentTrialStats(ctx, runB)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), b.Total)
+}

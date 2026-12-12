@@ -154,9 +154,11 @@ func TestGetExperimentCount_NotWired503(t *testing.T) {
 // ── intervention / adoption ledger ───────────────────────────────────
 
 type fakeAdoptionLedger struct {
-	entries   []aistore.AdoptionDecision
-	inserted  []aistore.AdoptionDecision
-	insertErr error
+	entries     []aistore.AdoptionDecision
+	inserted    []aistore.AdoptionDecision
+	insertErr   error
+	resolveErr  error
+	resolveSeen []string
 }
 
 func (f *fakeAdoptionLedger) InsertAdoptionDecision(_ context.Context, d aistore.AdoptionDecision) (int64, error) {
@@ -169,6 +171,28 @@ func (f *fakeAdoptionLedger) InsertAdoptionDecision(_ context.Context, d aistore
 
 func (f *fakeAdoptionLedger) ListAdoptionLedger(context.Context) ([]aistore.AdoptionDecision, error) {
 	return f.entries, nil
+}
+
+func (f *fakeAdoptionLedger) ResolveAdoptionDecision(_ context.Context, proposalID string, outcomeHit bool, resultRef string) (aistore.AdoptionDecision, error) {
+	if f.resolveErr != nil {
+		return aistore.AdoptionDecision{}, f.resolveErr
+	}
+	f.resolveSeen = append(f.resolveSeen, proposalID)
+	for i := range f.entries {
+		if f.entries[i].ProposalID != proposalID {
+			continue
+		}
+		if f.entries[i].OutcomeHit != nil {
+			return aistore.AdoptionDecision{}, aistore.ErrAdoptionAlreadyResolved
+		}
+		hit := outcomeHit
+		f.entries[i].OutcomeHit = &hit
+		if resultRef != "" {
+			f.entries[i].ResultRef = resultRef
+		}
+		return f.entries[i], nil
+	}
+	return aistore.AdoptionDecision{}, aistore.ErrAdoptionNotFound
 }
 
 func postAdoption(t *testing.T, r *gin.Engine, body string) *httptest.ResponseRecorder {
@@ -274,4 +298,64 @@ func TestGetCalibration_NotWired503(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/pipeline/calibration", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func postAdoptionResolve(t *testing.T, r *gin.Engine, proposalID, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/pipeline/adoption/"+proposalID+"/resolve", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+// TestResolveAdoptionDecision_F7 钉住采纳闭环的结果回填：
+// pending（outcome_hit 未知）→ resolved（一次且仅一次）。
+func TestResolveAdoptionDecision_F7(t *testing.T) {
+	ledger := &fakeAdoptionLedger{entries: []aistore.AdoptionDecision{
+		{ProposalID: "p1", Intervention: "lookback 20->60", Adopted: true, ClaimedConfidence: 0.6},
+	}}
+	r := pipelineCountRouter(NewPipelineHandler(WithAdoptionLedger(ledger)))
+
+	w := postAdoptionResolve(t, r, "p1", `{"outcome_hit":false,"result_ref":"exp:42"}`)
+	require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+	var got aistore.AdoptionDecision
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.NotNil(t, got.OutcomeHit)
+	assert.False(t, *got.OutcomeHit)
+	assert.Equal(t, "exp:42", got.ResultRef)
+	assert.Equal(t, []string{"p1"}, ledger.resolveSeen)
+}
+
+func TestResolveAdoptionDecision_Errors(t *testing.T) {
+	t.Run("缺少 outcome_hit 必须 400（不得把缺省当 false）", func(t *testing.T) {
+		ledger := &fakeAdoptionLedger{entries: []aistore.AdoptionDecision{{ProposalID: "p1"}}}
+		r := pipelineCountRouter(NewPipelineHandler(WithAdoptionLedger(ledger)))
+		w := postAdoptionResolve(t, r, "p1", `{"result_ref":"exp:1"}`)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Empty(t, ledger.resolveSeen, "非法请求不得触达台账")
+	})
+
+	t.Run("已回填 ⇒ 409", func(t *testing.T) {
+		hit := true
+		ledger := &fakeAdoptionLedger{entries: []aistore.AdoptionDecision{
+			{ProposalID: "p1", OutcomeHit: &hit},
+		}}
+		r := pipelineCountRouter(NewPipelineHandler(WithAdoptionLedger(ledger)))
+		w := postAdoptionResolve(t, r, "p1", `{"outcome_hit":false}`)
+		assert.Equal(t, http.StatusConflict, w.Code, "body=%s", w.Body.String())
+	})
+
+	t.Run("不存在 ⇒ 404", func(t *testing.T) {
+		ledger := &fakeAdoptionLedger{}
+		r := pipelineCountRouter(NewPipelineHandler(WithAdoptionLedger(ledger)))
+		w := postAdoptionResolve(t, r, "missing", `{"outcome_hit":true}`)
+		assert.Equal(t, http.StatusNotFound, w.Code, "body=%s", w.Body.String())
+	})
+
+	t.Run("未装配台账 ⇒ 503", func(t *testing.T) {
+		r := pipelineCountRouter(NewPipelineHandler())
+		w := postAdoptionResolve(t, r, "p1", `{"outcome_hit":true}`)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	})
 }

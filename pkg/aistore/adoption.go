@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -14,6 +15,15 @@ import (
 // 决策不可回写：重复写入不是「更新」，而是两处互相矛盾的裁决在同一个
 // proposal 上共存。宁可拒收，也不让后写的覆盖先写的。
 var ErrDuplicateAdoption = errors.New("adoption decision already recorded")
+
+// ErrAdoptionNotFound 表示要回填的 proposal 在台账里不存在。
+var ErrAdoptionNotFound = errors.New("adoption decision not found")
+
+// ErrAdoptionAlreadyResolved 表示该 proposal 已经有结果，不可二次回填。
+//
+// 回填与首次裁决不同：它是对**既有**裁决的结果对账，只能发生一次；重复
+// 回填会让校准样本被同一提案重复计数（或让「命中」被事后改写）。
+var ErrAdoptionAlreadyResolved = errors.New("adoption decision already resolved")
 
 // AdoptionDecision 是 ai.adoption_ledger 的一行：一个提案的一次人工裁决。
 //
@@ -54,6 +64,45 @@ func (s *Store) InsertAdoptionDecision(ctx context.Context, d AdoptionDecision) 
 		return 0, fmt.Errorf("failed to insert adoption decision %q: %w", d.ProposalID, err)
 	}
 	return id, nil
+}
+
+// ResolveAdoptionDecision 回填一次裁决的结果（outcome_hit），供校准闭环使用。
+//
+// 只允许对 outcome_hit IS NULL 的行回填一次；已回填 ⇒ ErrAdoptionAlreadyResolved。
+// 与 Insert 的不可变口径一致：首次裁决不可改写，结果也只能从「未知」变成
+// 「已知」一次，不能反复翻转。
+func (s *Store) ResolveAdoptionDecision(ctx context.Context, proposalID string, outcomeHit bool, resultRef string) (AdoptionDecision, error) {
+	var d AdoptionDecision
+	err := s.pool.QueryRow(ctx, `
+		UPDATE ai.adoption_ledger
+		SET outcome_hit = $2,
+		    resolved_at = NOW(),
+		    result_ref = CASE WHEN $3 = '' THEN result_ref ELSE $3 END
+		WHERE proposal_id = $1 AND outcome_hit IS NULL
+		RETURNING id, proposal_id, actor, intervention, adopted, claimed_confidence,
+		          is_holdout, outcome_hit, result_ref, created_at, resolved_at
+	`, proposalID, outcomeHit, resultRef).Scan(
+		&d.ID, &d.ProposalID, &d.Actor, &d.Intervention, &d.Adopted,
+		&d.ClaimedConfidence, &d.IsHoldout, &d.OutcomeHit, &d.ResultRef,
+		&d.CreatedAt, &d.ResolvedAt,
+	)
+	if err == nil {
+		return d, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return AdoptionDecision{}, fmt.Errorf("failed to resolve adoption decision %q: %w", proposalID, err)
+	}
+	// 区分「不存在」与「已回填」：两者对调用方的处置完全不同。
+	var exists bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM ai.adoption_ledger WHERE proposal_id = $1)`,
+		proposalID).Scan(&exists); err != nil {
+		return AdoptionDecision{}, fmt.Errorf("failed to check adoption decision %q: %w", proposalID, err)
+	}
+	if exists {
+		return AdoptionDecision{}, fmt.Errorf("adoption decision %q: %w", proposalID, ErrAdoptionAlreadyResolved)
+	}
+	return AdoptionDecision{}, fmt.Errorf("adoption decision %q: %w", proposalID, ErrAdoptionNotFound)
 }
 
 // CountPendingReviews 返回「待审阅」条数。

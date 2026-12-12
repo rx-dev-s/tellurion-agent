@@ -204,8 +204,12 @@ func newResearchBackend(t *testing.T) (*researchBackend, *httptest.Server) {
 				return
 			}
 			// 每次提交是新 trial：32 位十六进制、补零到 32 位。
+			// F4：回执必须原样带回请求的 definition_hash。
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			hash, _ := req["definition_hash"].(string)
 			_, _ = w.Write([]byte(fmt.Sprintf(
-				`{"trial_id":"%032x","attempt":1,"parent_job_id":"wf-job-1","run_id":null}`, n)))
+				`{"trial_id":"%032x","attempt":1,"parent_job_id":"wf-job-1","run_id":null,"definition_hash":%q}`, n, hash)))
 		case strings.HasPrefix(r.URL.Path, "/api/research/protocols/"):
 			if b.protoStatus != 0 {
 				w.WriteHeader(b.protoStatus)

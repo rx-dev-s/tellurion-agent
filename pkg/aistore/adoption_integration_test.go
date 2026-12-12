@@ -77,6 +77,22 @@ func TestStore_AdoptionLedgerLifecycle(t *testing.T) {
 	assert.True(t, got[1].IsHoldout)
 	assert.Nil(t, got[1].OutcomeHit)
 	assert.Nil(t, got[1].ResolvedAt, "未回填结果的行不得有 resolved_at")
+
+	// F7：结果回填闭环。itest_adopt_2 首次裁决时 outcome_hit 未知，事后回填一次。
+	resolved, err := store.ResolveAdoptionDecision(ctx, "itest_adopt_2", true, "exp:2")
+	require.NoError(t, err)
+	require.NotNil(t, resolved.OutcomeHit)
+	assert.True(t, *resolved.OutcomeHit)
+	assert.Equal(t, "exp:2", resolved.ResultRef)
+	assert.NotNil(t, resolved.ResolvedAt)
+
+	// 二次回填必须拒收（不得让「命中」被事后改写或重复计数）。
+	_, err = store.ResolveAdoptionDecision(ctx, "itest_adopt_2", false, "exp:3")
+	require.ErrorIs(t, err, ErrAdoptionAlreadyResolved)
+
+	// 不存在的 proposal：404 语义，与「已回填」区分。
+	_, err = store.ResolveAdoptionDecision(ctx, "itest_adopt_missing", true, "")
+	require.ErrorIs(t, err, ErrAdoptionNotFound)
 }
 
 // TestStore_AdoptionLedgerRejectsOutOfRangeConfidence 锁 DDL 的 CHECK：

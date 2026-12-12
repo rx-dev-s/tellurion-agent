@@ -248,9 +248,25 @@ type TrialStats struct {
 }
 
 // ExperimentTrialStats 读某一轮已落库的尝试数与其中失败数。
+// ExperimentTrialStats 统计已落库的尝试数。
+//
+// runID 为空 = **全历史账本**（F6）：跨 run、跨天、人工重试都进多重检验
+// 分母。只看单轮 run 会把分母算小、把显著性算乐观 —— 同一策略家族试过的
+// 每一次都消耗了「发现」的稀缺性。
 func (s *Store) ExperimentTrialStats(ctx context.Context, runID string) (TrialStats, error) {
 	var st TrialStats
-	err := s.pool.QueryRow(ctx, `
+	var err error
+	if runID == "" {
+		err = s.pool.QueryRow(ctx, `
+			SELECT count(*), count(*) FILTER (WHERE status = $1)
+			FROM ai.experiments
+		`, ExperimentStatusFailed).Scan(&st.Total, &st.Failed)
+		if err != nil {
+			return TrialStats{}, fmt.Errorf("failed to count all experiments: %w", err)
+		}
+		return st, nil
+	}
+	err = s.pool.QueryRow(ctx, `
 		SELECT count(*), count(*) FILTER (WHERE status = $2)
 		FROM ai.experiments
 		WHERE run_id = $1
