@@ -35,7 +35,9 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 | GET | `/api/pipeline/jobs` · `/jobs/{id}` | pipeline 任务列表 / 详情 |
 | GET | `/api/pipeline/experiments/count` | 累计实验计数（由 `ai.experiments` 行派生） |
 | POST | `/api/pipeline/adoption` | 记录一次人工干预/采纳裁决（`ai.adoption_ledger`） |
+| POST | `/api/pipeline/adoption/{proposal_id}/resolve` | 结果回填（`outcome_hit`；同一提案仅一次，409/404） |
 | GET | `/api/pipeline/calibration` | 校准误差 + holdout 命中率 |
+| POST | `/api/research/terminal-eval` | 终局 holdout 评估（F6；仅 `completed`+`admitted` 的 run、每 run 一次、503 无 holdout 实例） |
 | GET | `/api/tools` · `/api/tools/{name}` | 工具注册表 |
 | POST | `/api/tools/{name}` | 执行工具 |
 | GET | `/healthz` · `/health`（兼容别名） · `/metrics` | 运维面（存活 / 指标） |

@@ -105,6 +105,15 @@ research_service:
   url: ""
   token: ""
 
+# F6（ODR-078 D6）：终局 holdout 评估。
+# 终局评估只向一个**独立 core 实例**提交回测 —— 该实例的数据源是 holdout 库
+# （只读凭据在部署侧保证）。空 = 未装配：POST /api/research/terminal-eval 直接
+# 503，**不退化到主库回测**（那会把留出集当训练集用）。
+# 环境变量：TERMINAL_EVAL_HOLDOUT_BACKTEST_URL（复用小节 95-96 的 core_service.token
+# 作为服务间凭证；holdout 实例若用独立 secret，由部署侧为其签发同 role 的 token）。
+terminal_eval:
+  holdout_backtest_url: ""
+
 copilot:
   # LLM 生成代码的编译沙箱目录，必须含能解析
   # github.com/ruoxizhnya/tellurion-contracts/domain 的 go.mod（QT-05 B1 起 domain

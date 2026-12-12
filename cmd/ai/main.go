@@ -135,6 +135,27 @@ func main() {
 	backtestRunner := NewHTTPBacktestRunner(btClient, poolResolver, runnerOpts...)
 	wfRunner := NewHTTPWalkForwardRunner(btClient, runnerOpts...)
 
+	// F6（ODR-078 D6）：终局 holdout 评估实例。
+	//
+	// 搜索期进程**不得**挂载 holdout 库；终局评估只向一个独立 core 实例提交
+	// 回测（该实例的数据源就是 holdout 库，只读凭据在部署侧保证）。未配置 URL
+	// 时端点显式 503 —— 退化到主库回测等于把留出集当训练集用。
+	var terminalEvalRunner pipeline.BacktestRunner
+	if holdoutURL := strings.TrimRight(v.GetString("terminal_eval.holdout_backtest_url"), "/"); holdoutURL != "" {
+		holdoutClient := client.NewBacktestClient(
+			holdoutURL,
+			client.WithTokenFromContext(),
+			client.WithServiceToken(coreToken),
+			client.WithInsecureLoopback(),
+		)
+		terminalEvalRunner = NewHTTPBacktestRunner(holdoutClient, poolResolver, runnerOpts...)
+		logger.Info().Str("holdout_backtest_url", holdoutURL).
+			Msg("terminal evaluation holdout endpoint configured")
+	} else {
+		logger.Warn().
+			Msg("terminal_eval.holdout_backtest_url is empty: POST /api/research/terminal-eval will 503 (no fallback to the primary database)")
+	}
+
 	// 工具出网闸门（ADR-0004）：工具侧 client 挂闸门（默认拒绝、声明外拒绝、
 	// 拒绝留痕），流水线/explore 继续用不带闸门的实例 —— 同一个 core 端点，
 	// 两种调用面，按**实例**分开而不是按调用点临时切换。
@@ -227,6 +248,8 @@ func main() {
 	}
 	registerPipelineRoutes(router, backtestRunner, expSink)
 	registerExploreRoutes(router, backtestRunner, expSink, windowBars, researchSrc)
+	// F6：终局 holdout 评估（显式触发；只记录指标，准入仍由人按采纳台账登记）。
+	registerTerminalEvalRoutes(router, aiStore, expSink, terminalEvalRunner)
 
 	// AUD-02 (ODR-065 H5)：WithToolsAuth 按工具的审计副作用类做 per-tool
 	// RBAC —— save_factor / save_strategy 要 trader-or-admin，其余未分类

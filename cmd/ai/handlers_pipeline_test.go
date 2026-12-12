@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"tellurion-agent/pkg/ai/adoption"
+	"tellurion-agent/pkg/ai/client"
 	"tellurion-agent/pkg/ai/pipeline"
 	"tellurion-agent/pkg/aistore"
 )
@@ -23,12 +24,26 @@ import (
 type stubBacktestRunner struct {
 	called       bool
 	strategyName string
+	locked       client.LockedParams
 }
 
 func (s *stubBacktestRunner) RunBacktest(ctx context.Context, strategyName string, stockPool []string, startDate, endDate string) (*domain.BacktestResult, error) {
 	s.called = true
 	s.strategyName = strategyName
 	return &domain.BacktestResult{}, nil
+}
+
+// RunBacktestWithLockedParams 让 stub 满足 builtin.LockedBacktestRunner。
+//
+// V-40 起 backtest.run 工具只接受能携带 locked_params 的执行体（无锁请求
+// fail-closed）；这个 stub 之前只实现 RunBacktest，实验计数真库腿因此在
+// 「工具拒绝发出无锁请求」处变红——不是数据问题，是替身没跟上接口面。
+func (s *stubBacktestRunner) RunBacktestWithLockedParams(
+	ctx context.Context, strategyName string, stockPool []string,
+	startDate, endDate string, locked client.LockedParams,
+) (*domain.BacktestResult, error) {
+	s.locked = locked
+	return s.RunBacktest(ctx, strategyName, stockPool, startDate, endDate)
 }
 
 // TestNewPipelineHandler_DefaultHasNoRunner verifies backward compatibility:

@@ -277,6 +277,26 @@ func (s *Store) ExperimentTrialStats(ctx context.Context, runID string) (TrialSt
 	return st, nil
 }
 
+// CountTerminalEvals 数某一轮 run 已登记的终局 holdout 评估次数（F6）。
+//
+// 终局评估本身也落一行 `dataset_split = hold` 的 experiment，`trial_kind`
+// 记在 params 里；行存在即「已评估」，用来把重复调用挡成 409 —— 在 holdout
+// 上重复评估就是多重比较。此前没有这一读面时，终局评估无法证明「只跑过一次」。
+func (s *Store) CountTerminalEvals(ctx context.Context, runID string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM ai.experiments
+		WHERE run_id = $1
+		  AND dataset_split = $2
+		  AND params->>'trial_kind' = 'terminal'
+	`, runID, DatasetSplitHold).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count terminal evals of run %q: %w", runID, err)
+	}
+	return n, nil
+}
+
 // CountExperiments 返回 ai.experiments 的累计行数 —— 探索 / 回测 / 走查写过的
 // 全部实验。读面 /api/pipeline/experiments/count 直接用它，不另立计数表。
 func (s *Store) CountExperiments(ctx context.Context) (int64, error) {

@@ -211,4 +211,9 @@ HOLDOUT_DATABASE_DSN（独立库） → aistore.OpenHoldoutReadOnly
 - **物理隔离**：holdout 只认 `HOLDOUT_DATABASE_DSN`，不跟随 `DATABASE_URL` / `TEST_DATABASE_DSN`，也不复用 `ai.*` 的连接池。
 - **权限隔离**：只读在数据库侧生效——误用 Exec 会拿到 SQLSTATE `25006`（`read_only_sql_transaction`），不是靠代码自律（`TestOpenHoldoutReadOnly_EnforcesReadOnly`）。
 - **搜索期禁止访问**：探索 / 生成链的任何代码路径都不得调用 `OpenHoldoutReadOnly`；它只在终局评估入口打开。
-- **边界（未闭环）**：终局评估流程（何时评估、预算与统计 N 如何与搜索期同源）尚未接线；在它落地前不得声称「holdout 已闭环」，当前只交付隔离原语与自证。
+- **终局评估流程（F6 已接线）**：`POST /api/research/terminal-eval`（`cmd/ai/handlers_terminal_eval.go`）：
+  - **何时**：搜索 run 已 `completed` 且 `admitted=true` 后由人显式触发；绝不自动触发，同一 run 重复调用 409（在 holdout 上重复评估 = 多重比较）；
+  - **评估什么**：调用方显式给出冻结候选（strategy / strategy_params / stock_pool / 区间 / initial_capital / locked_params），本服务不从 run 记录反推；
+  - **在哪跑**：只向 `TERMINAL_EVAL_HOLDOUT_BACKTEST_URL` 指向的独立 core 实例提交回测（该实例数据源 = holdout 库，只读凭据在部署侧保证）；未配置时 503，**不退化到主库回测**；
+  - **N 同源**：评估前后都读 `ExperimentTrialStats(ctx,"")` 全历史分母，且终局行本身以 `dataset_split=hold` + `params.trial_kind=terminal` 落 `ai.experiments`——既读同一账本也进同一账本，不另立计数器；
+  - **判定**：只记录 holdout 指标，不自动准入；通过/拒绝由人按采纳台账回填 `outcome_hit`（F7）。
