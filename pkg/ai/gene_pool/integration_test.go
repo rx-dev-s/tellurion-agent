@@ -858,19 +858,28 @@ func TestIntegration_Mutator_Mutate_RetryLogic(t *testing.T) {
 	}
 }
 
-// --- Test 44: Mutator Mutate returns error when no valid mutation found ---
-
-func TestIntegration_Mutator_Mutate_NoValidMutation(t *testing.T) {
-	// A formula with no numbers, no operators, no recognizable fields,
-	// and not wrapped in parens or functions. The Mutator tries 10
-	// random mutations and should fail.
+// --- Test 44: Mutator always produces a change for a non-empty formula ---
+//
+// E1（2026-12-12）：原用例名字说「应返回 no valid mutation」，却又容忍
+// 「成功了」——两种结果都算通过，等于什么都没断言。事实是
+// mutateAddOperator 对任何非空公式都必然成功（包一层 `(x + n)`），
+// 所以「非空输入 + no valid mutation」不可达；这里把预期钉成
+// 「必定产生变化，且 mutation type 是已登记枚举」。
+func TestIntegration_Mutator_Mutate_AlwaysProducesAChange(t *testing.T) {
 	m := NewMutator(1)
 	formula := "x"
-	_, _, err := m.Mutate(formula)
-	if err == nil {
-		// Some seeds may find a mutation (e.g., wrap function), so
-		// we don't hard-fail here. We just log.
-		t.Logf("Mutate(x) succeeded — seed found a valid mutation")
+	result, mutType, err := m.Mutate(formula)
+	if err != nil {
+		t.Fatalf("Mutate(%q) error = %v，但 add_operator 策略对非空公式必然成功", formula, err)
+	}
+	if result == formula {
+		t.Fatalf("Mutate(%q) 返回了原公式，没有产生任何变化", formula)
+	}
+	switch mutType {
+	case MutationChangeWindow, MutationChangeOperator, MutationAddOperator,
+		MutationRemoveOperator, MutationChangeField, MutationWrapFunction, MutationUnwrapFunction:
+	default:
+		t.Fatalf("Mutate(%q) 返回了未登记的 mutation type %q", formula, mutType)
 	}
 }
 

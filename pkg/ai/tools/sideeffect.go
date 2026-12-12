@@ -112,6 +112,9 @@ func ClassifiedNames() []string {
 	for n := range sideEffectRegistry {
 		out = append(out, n)
 	}
+	// map 遍历顺序随机；对外暴露的名字表必须是确定顺序（E1，2026-12-12），
+	// 否则「表已排序」这条判据在每次运行里含义都不同，日志/审计也不可比。
+	sort.Strings(out)
 	return out
 }
 

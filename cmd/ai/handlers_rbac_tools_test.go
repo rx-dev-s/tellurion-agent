@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -52,7 +53,8 @@ func toolsRBACRouter(t *testing.T, svc *kitauth.TokenService) *gin.Engine {
 // backtest.run) so the test exercises the production classification
 // table rather than a test-only map.
 type stubTool struct {
-	name string
+	name       string
+	executions atomic.Int32
 }
 
 func newStubTool(name string) *stubTool { return &stubTool{name: name} }
@@ -66,6 +68,7 @@ func (s *stubTool) OutputSchema() tools.OutputSchema {
 	return tools.OutputSchema{Type: "object"}
 }
 func (s *stubTool) Execute(_ context.Context, _ map[string]interface{}) (interface{}, error) {
+	s.executions.Add(1)
 	return map[string]string{"stub": s.name}, nil
 }
 
@@ -99,17 +102,29 @@ func TestTools_WriteTool_ViewerForbidden(t *testing.T) {
 	assert.Equal(t, "write", body["effect"])
 }
 
+// TestTools_WriteTool_TraderAllowed：E1（2026-12-12）从「只要不是 403」
+// 改成真断言 —— 200、结构化结果、且工具恰好执行一次。原断言把 400/500
+// 也算成通过，「RBAC 放行但工具根本没跑」测不出来。
 func TestTools_WriteTool_TraderAllowed(t *testing.T) {
 	t.Parallel()
 	svc := kitauth.NewTokenService(kitauth.Config{JWTSecret: []byte("test")})
-	r := toolsRBACRouter(t, svc)
+
+	stub := newStubTool("save_factor")
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(stub))
+	r := gin.New()
+	r.Use(svc.Middleware())
+	NewToolsHandler(reg, zerolog.Nop(), WithToolsAuth(svc, authModeEnforced)).RegisterRoutes(r)
 
 	w := callTool(t, r, "save_factor", tokenFor(t, svc, RoleTrader))
-	// The stub doesn't implement the real Tool interface contract for
-	// execution; what matters is that RBAC did NOT block it (i.e. the
-	// status is not 403).
-	assert.NotEqual(t, http.StatusForbidden, w.Code,
-		"trader must be allowed past RBAC on a write tool")
+	require.Equal(t, http.StatusOK, w.Code, "trader 执行 write 工具应 200：%s", w.Body.String())
+
+	var body struct {
+		Result map[string]string `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "save_factor", body.Result["stub"], "结构化结果必须原样透出")
+	assert.Equal(t, int32(1), stub.executions.Load(), "工具必须恰好执行一次")
 }
 
 func TestTools_ReadTool_ViewerAllowed(t *testing.T) {

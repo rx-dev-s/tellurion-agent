@@ -95,15 +95,16 @@ func TestClassify_NoStaleRows(t *testing.T) {
 	}
 }
 
-// TestClassify_EveryToolHasADistinctName is a cheap sanity check that
-// the table has no accidental duplicates from copy-paste.
+// TestClassify_TableIsSorted 断言表按名字有序（E1，2026-12-12）。
+// 原用例只 t.Logf 计数：「没排序」也能过，等于没有判据。
 func TestClassify_TableIsSorted(t *testing.T) {
 	t.Parallel()
 	names := ClassifiedNames()
-	sorted := append([]string(nil), names...)
-	sort.Strings(sorted)
-	// Not an error to be unsorted, just report the count for eyeballing
-	// if the table ever grows large.
+	if !sort.StringsAreSorted(names) {
+		sorted := append([]string(nil), names...)
+		sort.Strings(sorted)
+		t.Fatalf("ClassifiedNames 未按名字排序（%d 条）。期望顺序：%v", len(names), sorted)
+	}
 	t.Logf("classified %d tools (%d read, %d write)",
 		len(names), countEffect(SideEffectRead), countEffect(SideEffectWrite))
 }
