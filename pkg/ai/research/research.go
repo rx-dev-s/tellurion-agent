@@ -1,7 +1,8 @@
 // Package research 是 V3.0 M0-01「协议化研究」的 agent 消费适配层。
 //
 // 契约形状的**唯一真相源**是 `github.com/ruoxizhnya/tellurion-contracts/research`
-// （v0.25.1 起发布）：本包不声明任何重复的 wire 类型，只做三件事——
+// （v0.25.0 起发布；2026-12-13 起 pin v0.33.0，新增 replay 形状与定义身份）：本包
+// 不声明任何重复的 wire 类型，只做三件事——
 //
 //  1. 把契约对象投影成探索循环要用的生效值（`Plan`）；
 //  2. 校验「请求里可能与冻结值冲突的字段」（`CheckOverrides`）；
@@ -9,14 +10,11 @@
 //     （契约的 `ResearchContext` 只有 retrospective_replay 一态，legacy 轮次
 //     因此不携带 research_context，只在轮次读面标 legacy/unfrozen）。
 //
-// 本包不重算 canonical/hash：`Validate()` 由契约自己派生并比对，本包只消费
-// 结果。也不解析引用（对象存在与否由 owner 仓读回接口负责）。
+// 本包不重算 canonical/hash：`Validate()` 与 `DefinitionInput.ComputeDefinitionHash`
+// 都由契约自己派生，本包只消费结果。也不解析引用（对象存在与否由 owner 仓读回接口负责）。
 package research
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -121,6 +119,11 @@ func BuildPlan(p *studied.ResearchProtocol, u *studied.UniverseSpec) (*Plan, err
 // 为什么不用协议 content_hash 一个值：协议只冻结了 base_run_spec，探索轮次
 // 会在 parameter_space 内产生不同参数；只认协议 hash 会让所有尝试共享一个
 // 「定义」，事后无法证明 replay 重放的是哪组参数。
+//
+// 2026-12-13（F4 / ODR-078 D4）：字段集与 hash 算法收编 contracts:research
+// （DefinitionInput.ComputeDefinitionHash），本函数只做 Plan → 契约输入的映射。
+// 契约侧的 golden 测试冻结了与本函数旧实现逐字节一致的输出，存量 trial 的
+// definition_hash 不漂移。
 func (p *Plan) DefinitionHash(attemptParams map[string]any) (string, error) {
 	if p == nil || p.Protocol == nil {
 		return "", fmt.Errorf("%w: 协议为空，无法计算定义 hash", ErrProtocolInvalid)
@@ -129,18 +132,7 @@ func (p *Plan) DefinitionHash(attemptParams map[string]any) (string, error) {
 	for k, v := range p.Protocol.BaseRunSpec.StrategyParams {
 		frozenParams[k] = v.Text()
 	}
-	view := struct {
-		ProtocolContentHash string            `json:"protocol_content_hash"`
-		Strategy            string            `json:"strategy"`
-		StrategyParams      map[string]string `json:"strategy_params"`
-		StartDate           string            `json:"start_date"`
-		EndDate             string            `json:"end_date"`
-		Seed                int64             `json:"seed"`
-		DatasetIdentity     string            `json:"dataset_identity"`
-		DataVersion         *string           `json:"data_version"`
-		SnapshotSource      string            `json:"snapshot_source"`
-		AttemptParams       map[string]any    `json:"attempt_params"`
-	}{
+	hash, err := studied.DefinitionInput{
 		ProtocolContentHash: p.Protocol.ContentHash,
 		Strategy:            p.Protocol.BaseRunSpec.Strategy,
 		StrategyParams:      frozenParams,
@@ -151,18 +143,11 @@ func (p *Plan) DefinitionHash(attemptParams map[string]any) (string, error) {
 		DataVersion:         p.Protocol.SnapshotRef.DataVersion,
 		SnapshotSource:      p.Protocol.SnapshotRef.Source,
 		AttemptParams:       attemptParams,
-	}
-	if view.AttemptParams == nil {
-		view.AttemptParams = map[string]any{}
-	}
-	raw, err := json.Marshal(view)
+	}.ComputeDefinitionHash()
 	if err != nil {
-		return "", fmt.Errorf("%w: 序列化定义失败: %w", ErrProtocolInvalid, err)
+		return "", fmt.Errorf("%w: %v", ErrProtocolInvalid, err)
 	}
-	// 标准库 sha256：本仓 pin v0.25.1 尚未含 contracts:canonical（v0.26.0 起
-	// 才有），不为一个内部身份值抬契约版本。编排层只把它当不透明 64-hex 记账。
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), nil
+	return hash, nil
 }
 
 // ProtocolRef 返回协议的线上坐标（契约类型，直接用于 replay 与读面）。

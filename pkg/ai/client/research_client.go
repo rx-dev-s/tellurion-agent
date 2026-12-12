@@ -284,20 +284,18 @@ func (c *ResearchClient) SubmitReplay(ctx context.Context, ref studied.ProtocolR
 	if err := ref.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", research.ErrProtocolInvalid, err)
 	}
-	if strings.TrimSpace(idempotencyKey) == "" {
-		return nil, fmt.Errorf("%w: replay 必须带幂等键", ErrResearchRejected)
-	}
-	if !isLowerHex64(definitionHash) {
-		return nil, fmt.Errorf("%w: replay 必须带 64 位小写 hex 的 definition_hash，实际 %q",
-			ErrResearchRejected, definitionHash)
+	// F4（ODR-078 D4）：请求与回执形状的校验口径由 contracts:research 统一提供，
+	// 本客户端不再自维护一份 64-hex 判定 —— 否则两侧校验容易漂移。
+	req := studied.ReplayRequest{IdempotencyKey: idempotencyKey, DefinitionHash: definitionHash}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrResearchRejected, err)
 	}
 	if !c.Configured() {
 		return nil, fmt.Errorf("%w: orchestration research base URL 未装配：拒绝登记 trial（%s/%s）",
 			ErrResearchUnavailable, ref.ProtocolID, ref.Version)
 	}
 	path := "/api/research/protocols/" + url.PathEscape(ref.ProtocolID) + "/" + url.PathEscape(ref.Version) + "/replay"
-	raw, err := c.doRaw(ctx, c.orchestratorURL, "", http.MethodPost, path,
-		map[string]string{"idempotency_key": idempotencyKey, "definition_hash": definitionHash})
+	raw, err := c.doRaw(ctx, c.orchestratorURL, "", http.MethodPost, path, req)
 	if err != nil {
 		return nil, fmt.Errorf("登记 trial（%s/%s）失败: %w", ref.ProtocolID, ref.Version, err)
 	}
@@ -305,7 +303,7 @@ func (c *ResearchClient) SubmitReplay(ctx context.Context, ref studied.ProtocolR
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("%w: replay 回执不是合法 JSON: %w", ErrResearchRejected, err)
 	}
-	if !isLowerHex32(out.TrialID) {
+	if !studied.IsLowerHex32(out.TrialID) {
 		return nil, fmt.Errorf("%w: replay 回执的 trial_id 必须是 32 位小写 hex，实际 %q", ErrResearchRejected, out.TrialID)
 	}
 	if out.Attempt < 1 {
@@ -444,30 +442,4 @@ func classifyResearchStatus(resp *http.Response) error {
 	default:
 		return wrap(ErrResearchRejected)
 	}
-}
-
-func isLowerHex32(s string) bool {
-	if len(s) != 32 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-// isLowerHex64 与 orchestration 的 ValidateDefinitionHash 同口径：
-// 64 位小写 hex（sha256）。
-func isLowerHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
 }
