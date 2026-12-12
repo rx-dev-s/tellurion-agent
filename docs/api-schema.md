@@ -61,6 +61,9 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 - 第 3 态是**双开关**（ADR-025）：只给 `AUTH_INSECURE_EXPOSURE` 而不设 `AUTH_INSECURE=true` 不算放开。
 - 第 3 态 WARN 的绑定地址由 `server.host:server.port` 直接插值；`AUTH_INSECURE_EXPOSURE=loopback-published` 标注为**声明**（发布层约定），不代表运行期保证。回环绑定不得再说 loopback-only，非回环绑定必须明说已对外暴露。
 - 工具执行还有一层按副作用等级的路由内 RBAC（见 §1.4）；无鉴权（第 2 态）时不会 `return true` 放行，而是同样 503。
+- **内部服务读面（入站身份口径）**：服务间读面不认用户 token，只认 `role=service` 的服务身份。今天唯一一条是 `GET /api/explore/review/pending`（core `GET /api/review/pending` 的 `ai_explore` 源）：第 1 态下要求与本进程同源 `JWT_SECRET` 签发的 service access token（由 core 的 `tools/issue_service_token.go` 签发，`sub=service:analysis`），**无 token `401`、用户 token `403`、服务 token `200`**；第 2 / 3 态读面公开，该身份门是 no-op（与上表一致）。
+  - 为什么只认服务身份：这条读面只服务 core 的聚合层，浏览器不直连。若同时放用户 token，core 的转发身份就有了二义性，跨仓就会各玩一套口径。
+  - **边界**：本口径只收窄这一条读面，不放松任何写面 / 工具执行 —— 第 2 态的写面仍然 503（三态口径不变）。调用方（core）带 token 属于跨仓改动，归 core 侧任务；本仓只定义「带什么身份才能进」。
 
 ### 1.1 Explore（`cmd/ai/handlers_explore.go`）
 
@@ -190,6 +193,8 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 写面要求内存运行态里 run 与 `attempt_seq` 都存在 → 否则 `404`；台账存储未接 → `503`。**同一坐标允许重复标记**：它是流水标注，不是唯一决策，也不参与校准。
 
 **`GET /api/explore/review/pending`** — 顶栏「待审阅 N」的上游读面（core `GET /api/review/pending` 的 `ai_explore` 源，契约归 core `openapi.yaml`）。
+
+**身份**：内部服务读面 —— 全闸（第 1 态）下只接受 `role=service` 的服务 token；无 token `401`、用户 token `403`（口径与理由见 §1.0「内部服务读面」）。第 2 / 3 态读面公开。
 
 响应 `200`：`{"pending": <int>, "as_of": "<RFC3339>"}`。
 

@@ -161,6 +161,11 @@ type ExploreHandler struct {
 	// runStore 是探索 run 的持久化台账（F6）。nil = 未装配：run 只活在内存，
 	// 重启即丢（legacy 行为）；生产装配必须接上 *aistore.Store。
 	runStore exploreRunStore
+	// pendingGuard 是「待审阅 N」上游读面的入站身份门。这条读面只服务 core
+	// 的聚合层（服务间调用），不是给浏览器直连的；全闸形态下只接受
+	// `role=service` 的服务身份。nil = 未装配（测试 / 未接鉴权），此时不加
+	// 角色约束 —— 启用鉴权时生产装配根一定会接上它。
+	pendingGuard gin.HandlerFunc
 
 	mu   sync.Mutex
 	runs map[string]*exploreRun
@@ -435,7 +440,14 @@ func (h *ExploreHandler) RegisterExploreRoutes(router *gin.RouterGroup) {
 		g.POST("/runs/:runID/attempts/:seq/ask", h.AskAttempt)
 		g.POST("/runs/:runID/attempts/:seq/mark", h.MarkAttempt)
 		// 顶栏「待审阅 N」的上游读面（core /api/review/pending 的 ai_explore 源）。
-		g.GET("/review/pending", h.ReviewPending)
+		// 它是**内部服务读面**：全闸形态下只接受服务身份（role=service），
+		// 用户 token 一律 403 —— 口径与 core 的转发侧同源，见
+		// docs/api-schema.md §1.0「内部服务读面（入站身份口径）」。
+		if h.pendingGuard != nil {
+			g.GET("/review/pending", h.pendingGuard, h.ReviewPending)
+		} else {
+			g.GET("/review/pending", h.ReviewPending)
+		}
 	}
 }
 
@@ -443,7 +455,10 @@ func (h *ExploreHandler) RegisterExploreRoutes(router *gin.RouterGroup) {
 //
 // 探索用的 pipeline 实例**必须带上实验日志落点** —— 否则这一路的尝试一行
 // 都不会记，而「试了多少次」正是过拟合检测唯一依赖的数字。
-func registerExploreRoutes(router *gin.Engine, runner pipeline.BacktestRunner, sink pipeline.ExperimentSink, windowBars windowBarsSource, researchSrc researchSource) {
+//
+// pendingGuard 是「待审阅」上游读面的入站身份门（内部服务 only）；由装配根
+// 传入而不是在这里判鉴权态 —— 三态裁决只在 main 做一次。
+func registerExploreRoutes(router *gin.Engine, pendingGuard gin.HandlerFunc, runner pipeline.BacktestRunner, sink pipeline.ExperimentSink, windowBars windowBarsSource, researchSrc researchSource) {
 	var opts []pipeline.PipelineOption
 	if sink != nil {
 		opts = append(opts, pipeline.WithExperimentSink(sink))
@@ -483,6 +498,7 @@ func registerExploreRoutes(router *gin.Engine, runner pipeline.BacktestRunner, s
 	if ps, ok := sink.(reviewPendingSource); ok {
 		handler.pending = ps
 	}
+	handler.pendingGuard = pendingGuard
 	// 已落库研究坐标的历史读面同源：接不上就 503，不给空数组冒充「没有坐标」。
 	if rc, ok := sink.(researchContextReader); ok {
 		handler.contexts = rc

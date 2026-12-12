@@ -247,7 +247,7 @@ func main() {
 		expSink = aiStore
 	}
 	registerPipelineRoutes(router, backtestRunner, expSink)
-	registerExploreRoutes(router, backtestRunner, expSink, windowBars, researchSrc)
+	registerExploreRoutes(router, internalServiceOnly(authSvc), backtestRunner, expSink, windowBars, researchSrc)
 	// F6：终局 holdout 评估（显式触发；只记录指标，准入仍由人按采纳台账登记）。
 	registerTerminalEvalRoutes(router, aiStore, expSink, terminalEvalRunner)
 
@@ -413,4 +413,18 @@ func forwardBearerToken() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// internalServiceOnly 是「内部服务读面」的入站身份门：只接受服务身份
+// （`role=service` 的 access token，与本进程同源 `JWT_SECRET` 签发）。
+//
+// 为什么不是「任意已登录用户」：这类读面只服务服务间调用（今天是 core 的
+// `GET /api/review/pending` 聚合层），不是给浏览器直连的。放用户 token 进来
+// 等于让 core 的转发身份有二义性，两边各玩一套口径。
+//
+// 用 svc.RequireRole 而不是包级 RequireRole：鉴权未启用（三态的第 2 / 3 态）
+// 时它是 no-op，与「那两态读面公开」的口径一致；包级 RequireRole 会在没有
+// 角色上下文时 401，把已放开的环境变成全 401。
+func internalServiceOnly(svc *kitauth.TokenService) gin.HandlerFunc {
+	return svc.RequireRole(kitauth.ServiceRole)
 }
