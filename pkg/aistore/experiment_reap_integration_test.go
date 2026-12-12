@@ -103,8 +103,8 @@ func TestStore_ExperimentTrialStats_GlobalLedger(t *testing.T) {
 
 	a, err := store.ExperimentTrialStats(ctx, runA)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), a.Total, "单 run 口径只数本 run")
+	assert.Equal(t, 2, a.Total, "单 run 口径只数本 run")
 	b, err := store.ExperimentTrialStats(ctx, runB)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), b.Total)
+	assert.Equal(t, 1, b.Total)
 }

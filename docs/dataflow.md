@@ -198,3 +198,17 @@ LLM 生成源码 → copilot 写作业目录（TMPDIR=/work/tmp，共享卷）
 
 - 选择规则：`COPILOT_BUILD_SANDBOX_URL` 非空 ⇒ 远端；空 ⇒ 进程内 runner（仅 CI / 开发机）。
 - 沙箱**不**替代资产服务的编译门：这里只是本地预检，真编译仍在 `tellurion-strategy`。
+
+## 4.2 终局 holdout 隔离（F6 · ODR-078 D6）
+
+```
+HOLDOUT_DATABASE_DSN（独立库） → aistore.OpenHoldoutReadOnly
+   → 连接会话钉 default_transaction_read_only=on
+   → 复核 SHOW default_transaction_read_only 必须为 on，否则拒绝挂载
+   → 只读连接交给「终局评估」入口（当前无调用方）
+```
+
+- **物理隔离**：holdout 只认 `HOLDOUT_DATABASE_DSN`，不跟随 `DATABASE_URL` / `TEST_DATABASE_DSN`，也不复用 `ai.*` 的连接池。
+- **权限隔离**：只读在数据库侧生效——误用 Exec 会拿到 SQLSTATE `25006`（`read_only_sql_transaction`），不是靠代码自律（`TestOpenHoldoutReadOnly_EnforcesReadOnly`）。
+- **搜索期禁止访问**：探索 / 生成链的任何代码路径都不得调用 `OpenHoldoutReadOnly`；它只在终局评估入口打开。
+- **边界（未闭环）**：终局评估流程（何时评估、预算与统计 N 如何与搜索期同源）尚未接线；在它落地前不得声称「holdout 已闭环」，当前只交付隔离原语与自证。
