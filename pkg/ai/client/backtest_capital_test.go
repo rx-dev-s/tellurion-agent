@@ -106,7 +106,7 @@ func TestInitialCapital_CarrierRoundTrip(t *testing.T) {
 	assert.False(t, ok, "没有声明时不能被读成「声明了 0」")
 	assert.Zero(t, capital)
 
-	capital, ok = InitialCapitalFromContext(nil)
+	capital, ok = InitialCapitalFromContext(context.Background())
 	assert.False(t, ok)
 	assert.Zero(t, capital)
 }
