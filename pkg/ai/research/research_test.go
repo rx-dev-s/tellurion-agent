@@ -24,15 +24,6 @@ func numScalar(t *testing.T, v float64) studied.Scalar {
 	return s
 }
 
-func strScalar(t *testing.T, v string) studied.Scalar {
-	t.Helper()
-	s, err := studied.NewStringScalar(v)
-	if err != nil {
-		t.Fatalf("NewStringScalar(%q): %v", v, err)
-	}
-	return s
-}
-
 // fixtureUniverse 构造一份通过契约 Validate 的 UniverseSpec。
 //
 // content_hash 由契约自己的 canonical 算法派生后回填 —— 本仓不重算，只消费。
