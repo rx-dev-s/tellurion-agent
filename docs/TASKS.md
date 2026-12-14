@@ -50,6 +50,7 @@ completed-2026-11-13: `AGENT-PROBE-HEALTHZ` / `AGENT-README-DEPENDENCY-WORDING` 
   - **装配处标注的范围**：`BuildCopilot` 只在 `copilot.build_sandbox_url` 为空（真正用进程内 runner）时构造本地适配器，避免远端容器模式下报一条与事实不符的「出网不可信」。
   - **判据**：`go test ./cmd/ai -run 'TestSandboxCapabilitiesDeclareNetworkUnsupported|TestSandboxEgressSupport|TestEgressUntrusted|TestSandboxRunnerAdapter_' -count=1 -v`（真声明逐项、四态与三种「读不懂」、fail-closed 零执行、WARN 文案、读得懂时照常执行）。
   - **破坏验证（三条，改坏复红 → 逐字节还原复绿）**：M1 `sandboxEgressSupport` 把缺 `network` 项当 `supported` ⇒ 形状用例与真声明用例红；M2 `Run` 去掉 `declarationErr` 闸门 ⇒ 「声明读不懂」用例红（子进程真的被尝试）；M3 `egressUntrusted` 恒返回 false ⇒ WARN 用例红。记录见 `reports/v2/E-V39-3/mutation.log`。
+  - **提交**：PR [#7](https://github.com/rx-dev-s/tellurion-agent/pull/7)（merge `621aaa0`）：`feat(sandbox)` 断言与用例 / `docs(sandbox)` 台账与链路 / `docs(evidence)` E-V39-3 登记。CI 两项必过检查（Build·vet·test；Cross-repo guards）均 pass。
   - **kit 腿复核（pin 版本，非零匹配）**：`go test ./sandbox/runner -run 'TestCapabilityDeclared|TestCapabilityDeclarationMatchesRuntime' -count=1 -v` 在 `tellurion-kit@v0.9.0` 的只读副本上实跑，两条 PASS。
   - **如实边界**：core `pkg/sandbox` 的读写/进程限制腿不在本仓、本轮**未核**，`E-V39-3` 的 core 部分不由本仓声称；本仓未改 kit/core、未复制声明、未新增能力。远端构建容器的「无出网」仍由 compose 网络策略保证，不在本单判据内。
 - **agent 侧补充（2026-12-01）**：MCP 工具自身的**出网声明**（声明形状 / 校验点 / 留痕表三处设计未写死）已按 [`ADR-0004`](adr/0004-mcp-tool-egress-declaration.md) 在 agent 落地，证据见 `reports/v2/E-V39-2/network-declaration.md`。那与本条（kit/core 沙箱 runner 的能力声明）是两条腿，本条不声称它。
