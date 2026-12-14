@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -74,8 +75,11 @@ func TestGetMarketRegimeTool_Description(t *testing.T) {
 	tool := newMarketRegimeTool(nil)
 	desc := tool.Description()
 	assert.Contains(t, desc, "regime")
-	assert.Contains(t, desc, "bull")
-	assert.Contains(t, desc, "sideways")
+	for _, trend := range []string{"bull", "bear", "sideways"} {
+		assert.Contains(t, desc, trend, "描述必须写明三值，不能只教旧口径")
+	}
+	assert.NotContains(t, desc, "Uses moving-average crossover",
+		"工具只透传服务端判定，不再教本地算法口径")
 }
 
 func TestGetMarketRegimeTool_Parameters(t *testing.T) {
@@ -275,43 +279,208 @@ func TestGetMarketRegimeTool_SentimentTriState(t *testing.T) {
 	}
 }
 
-// TestGetMarketRegimeTool_SameParamsSameDataSameRegime 是 S3-c-1 的对拍腿：
-// 工具已不参与 regime 计算，只把服务端的结果逐字段透传。
+// ═══════════════════════════════════════════════════════════════════════
+//  Golden samples — tri-state status (X-AGENT-REGIME-SAMPLE-STALE)
+// ═══════════════════════════════════════════════════════════════════════
+
+// regimeSampleStatus 是登记样例的状态三值。样例不是「要么可用要么不存在」：
+//   - valid：在现行判定口径下采到的样例，可以当对拍基准；
+//   - stale：口径已过期（DD-10 之前 trend 恒为 sideways），只能留作证据，
+//     不得再当有效期望；
+//   - undecidable：缺 provenance（trend / as_of / 区间），无法判断口径新旧。
 //
-// 基线取自 core 的同一份纯函数（`risk.RegimeDetector`，config 为
-// fast_ma=10 / slow_ma=20 / vol_lookback=60）对固定序列的判定：
-//
-//	250 根、日期 2024-01-01 起逐日、close = 100+i
-//	=> trend="sideways" volatility="low" sentiment=0.3220913107511046
-//
-// 服务端（core）对同一 symbol + 区间取到同一批行时，返回的就是这一份；
-// 本测试钉住「除 provenance 外，工具不添加/不修改任何 regime 字段」。
-func TestGetMarketRegimeTool_SameParamsSameDataSameRegime(t *testing.T) {
-	golden := &domain.MarketRegime{
-		Trend:      "sideways",
-		Volatility: "low",
-		Sentiment:  f64ptr(0.3220913107511046),
-		Timestamp:  time.Date(2024, 9, 7, 0, 0, 0, 0, time.UTC),
+// 「不可判」与「有效」必须分开：把缺字段的样例当有效，等于替服务端编一个
+// 它没给过的结论。
+type regimeSampleStatus string
+
+const (
+	regimeSampleValid       regimeSampleStatus = "valid"
+	regimeSampleStale       regimeSampleStatus = "stale"
+	regimeSampleUndecidable regimeSampleStatus = "undecidable"
+)
+
+// regimeCaliberSince 是 DD-10（CORE-REGIME-TREND-SLOPE-SIGN）修正趋势斜率取窗
+// 方向的落地日。早于该日采到的样例来自「trend 恒为 sideways」的旧口径：字段
+// 本身自洽，mock 夹具不会因此变红，但拿它当有效期望就是在教旧口径。
+var regimeCaliberSince = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+// knownRegimeTrends 是服务端唯一会返回的三个趋势值。
+var knownRegimeTrends = map[string]bool{"bull": true, "bear": true, "sideways": true}
+
+// regimeSample 是一条登记样例：服务端判定字段 + 采到它的区间（provenance）。
+// 状态由字段本身推导（见 status），不是外部手填的标签 —— 手填标签会漂移。
+type regimeSample struct {
+	name      string
+	regime    *domain.MarketRegime
+	startDate string
+	endDate   string
+}
+
+// status 把样例归到三值之一：
+//   - 缺 trend / trend 不在三值内 / 缺 as_of / 缺区间 ⇒ undecidable（判不了口径）；
+//   - as_of 早于现行口径落地日 ⇒ stale（旧口径的样例）；
+//   - 其余 ⇒ valid。
+func (s regimeSample) status() regimeSampleStatus {
+	if s.regime == nil || !knownRegimeTrends[s.regime.Trend] ||
+		s.regime.Timestamp.IsZero() || s.startDate == "" || s.endDate == "" {
+		return regimeSampleUndecidable
 	}
-	regime := &mockRegimeClient{regime: golden}
-	tool := NewGetMarketRegimeTool(regime)
+	if s.regime.Timestamp.Before(regimeCaliberSince) {
+		return regimeSampleStale
+	}
+	return regimeSampleValid
+}
 
-	result, err := tool.Execute(context.Background(), map[string]interface{}{
-		"start_date": "2024-01-01",
-		"end_date":   "2024-09-06",
-		"symbol":     "000300.SH",
-	})
-	require.NoError(t, err)
+// validRegimeGolden 是「拿样例当对拍基准」的唯一入口：非 valid 一律拒绝。
+// 过期（旧口径）与不可判（缺字段）都不许伪装成有效期望。
+func validRegimeGolden(s regimeSample) error {
+	switch s.status() {
+	case regimeSampleValid:
+		return nil
+	case regimeSampleStale:
+		return fmt.Errorf("样例 %q 采于 %s 之前，属 trend 恒为 sideways 的旧口径，不能当有效期望",
+			s.name, regimeCaliberSince.Format("2006-01-02"))
+	default:
+		return fmt.Errorf("样例 %q 缺 trend / as_of / 区间，口径不可判，不能当有效期望", s.name)
+	}
+}
 
-	res := result.(*marketRegimeResult)
-	assert.Equal(t, "sideways", res.Trend)
-	assert.Equal(t, "low", res.Volatility)
-	require.NotNil(t, res.Sentiment)
-	assert.Equal(t, 0.3220913107511046, *res.Sentiment)
-	assert.Equal(t, golden.Timestamp, res.AsOf)
-	assert.Equal(t, "000300.SH", res.Symbol)
-	assert.Equal(t, "2024-01-01", res.StartDate)
-	assert.Equal(t, "2024-09-06", res.EndDate)
+// regimeGoldenSamples 是登记在案的样例表，三态各至少一条。
+func regimeGoldenSamples() []regimeSample {
+	// as_of 是服务端完成判定的时间戳（core 侧 time.Now()），因此也代表样例的
+	// 采集时点：早于现行口径落地日 ⇒ 旧口径。
+	validAsOf := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	return []regimeSample{
+		{
+			// 旧口径样例（S3-c-1 登记）：250 根、日期 2024-01-01 起逐日、
+			// close = 100+i 的单边上行，DD-10 之前被判为 sideways。留作「旧口径
+			// 长什么样」的证据，不再作为期望值。
+			name: "legacy-sideways-pre-dd10",
+			regime: &domain.MarketRegime{
+				Trend: "sideways", Volatility: "low",
+				Sentiment: f64ptr(0.3220913107511046),
+				Timestamp: time.Date(2024, 9, 7, 0, 0, 0, 0, time.UTC),
+			},
+			startDate: "2024-01-01",
+			endDate:   "2024-09-06",
+		},
+		{
+			// 缺 as_of：没有服务端判定时间，无法判断口径新旧。
+			name:      "missing-as-of",
+			regime:    &domain.MarketRegime{Trend: "bull", Volatility: "low"},
+			startDate: "2024-01-01",
+			endDate:   "2024-09-06",
+		},
+		{
+			// 缺 trend：服务端没给趋势，不能替它补一个。
+			name:      "missing-trend",
+			regime:    &domain.MarketRegime{Volatility: "high", Timestamp: validAsOf},
+			startDate: "2025-01-01",
+			endDate:   "2025-06-30",
+		},
+		{
+			name: "current-bull",
+			regime: &domain.MarketRegime{
+				Trend: "bull", Volatility: "medium",
+				Sentiment: f64ptr(0.62), Timestamp: validAsOf,
+			},
+			startDate: "2025-01-01",
+			endDate:   "2025-06-30",
+		},
+		{
+			name: "current-bear",
+			regime: &domain.MarketRegime{
+				Trend: "bear", Volatility: "high",
+				Sentiment: f64ptr(-0.48), Timestamp: validAsOf,
+			},
+			startDate: "2025-07-01",
+			endDate:   "2025-12-31",
+		},
+		{
+			name: "current-sideways",
+			regime: &domain.MarketRegime{
+				Trend: "sideways", Volatility: "low",
+				Sentiment: f64ptr(0.01), Timestamp: validAsOf,
+			},
+			startDate: "2025-03-01",
+			endDate:   "2025-08-31",
+		},
+	}
+}
+
+// TestRegimeGoldenSamples_TriState 覆盖样例状态三态：旧口径 ⇒ stale、
+// 缺 provenance ⇒ undecidable、现行口径 ⇒ valid。
+func TestRegimeGoldenSamples_TriState(t *testing.T) {
+	want := map[string]regimeSampleStatus{
+		"legacy-sideways-pre-dd10": regimeSampleStale,
+		"missing-as-of":            regimeSampleUndecidable,
+		"missing-trend":            regimeSampleUndecidable,
+		"current-bull":             regimeSampleValid,
+		"current-bear":             regimeSampleValid,
+		"current-sideways":         regimeSampleValid,
+	}
+	for _, s := range regimeGoldenSamples() {
+		t.Run(s.name, func(t *testing.T) {
+			expected, ok := want[s.name]
+			require.True(t, ok, "样例 %q 未登记期望状态", s.name)
+			assert.Equal(t, expected, s.status())
+		})
+	}
+}
+
+// TestRegimeGoldenSamples_StaleOrUndecidableRejected 钉住「不许把过期或缺失
+// 样例伪装成有效」：对拍入口只放行 valid，其余逐个被拒并说明原因。
+func TestRegimeGoldenSamples_StaleOrUndecidableRejected(t *testing.T) {
+	valid := 0
+	for _, s := range regimeGoldenSamples() {
+		err := validRegimeGolden(s)
+		if s.status() == regimeSampleValid {
+			valid++
+			assert.NoError(t, err, "样例 %q 是现行口径，应可当期望", s.name)
+			continue
+		}
+		require.Error(t, err, "样例 %q 状态 %s，不能当有效期望", s.name, s.status())
+	}
+	require.NotZero(t, valid, "样例表里必须至少有一条现行口径的有效样例")
+}
+
+// TestGetMarketRegimeTool_GoldenSamplesPassThrough 是 S3-c-1 的对拍腿：
+// 工具已不参与 regime 计算，只把服务端的结果逐字段透传。样例覆盖 bull / bear /
+// sideways 三值，钉「除 provenance 外，工具不添加/不修改任何 regime 字段」。
+func TestGetMarketRegimeTool_GoldenSamplesPassThrough(t *testing.T) {
+	var trends []string
+	for _, s := range regimeGoldenSamples() {
+		if s.status() != regimeSampleValid {
+			continue
+		}
+		t.Run(s.name, func(t *testing.T) {
+			require.NoError(t, validRegimeGolden(s))
+			regime := &mockRegimeClient{regime: s.regime}
+			tool := NewGetMarketRegimeTool(regime)
+
+			result, err := tool.Execute(context.Background(), map[string]interface{}{
+				"start_date": s.startDate,
+				"end_date":   s.endDate,
+				"symbol":     "000300.SH",
+			})
+			require.NoError(t, err)
+
+			res := result.(*marketRegimeResult)
+			assert.Equal(t, s.regime.Trend, res.Trend)
+			assert.Equal(t, s.regime.Volatility, res.Volatility)
+			require.NotNil(t, res.Sentiment)
+			assert.Equal(t, *s.regime.Sentiment, *res.Sentiment)
+			assert.Equal(t, s.regime.Timestamp, res.AsOf)
+			assert.Equal(t, "000300.SH", res.Symbol)
+			assert.Equal(t, s.startDate, res.StartDate)
+			assert.Equal(t, s.endDate, res.EndDate)
+		})
+		trends = append(trends, s.regime.Trend)
+	}
+	// 「补一条 bull/bear 的样例」要落到实处：三值各至少一条有效样例。
+	for _, want := range []string{"bull", "bear", "sideways"} {
+		assert.Contains(t, trends, want, "缺少 %s 的有效样例", want)
+	}
 }
 
 // ═══════════════════════════════════════════════════════════════════════
