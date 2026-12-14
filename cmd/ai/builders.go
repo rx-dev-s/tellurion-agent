@@ -81,8 +81,14 @@ func (StaticCheckAdapter) CheckOrError(code string) error {
 // SandboxRunnerAdapter 实现 strategy.BuildExecutor，委托给
 // internal/sandbox/runner。Runner 以 30s 超时 + 1GiB 内存上限构造一次并
 // 复用（Sprint 6 P1-11 / ODR-020）；Runner 除配置外无状态，复用安全。
+//
+// declarationErr 非 nil 表示 kit 的能力声明读不懂（见 sandbox_capability.go）：
+// 此时 Run fail-closed，一次子进程都不起 —— 没有声明就不能替 kit 假定能力。
 type SandboxRunnerAdapter struct {
 	r *runner.Runner
+	// network 是 kit 对出网隔离的声明；装配期已记日志，保留字段便于诊断。
+	network        runner.Support
+	declarationErr error
 }
 
 // envAllowUnenforcedSandboxLimits 是在无法强制资源限额的平台（当前是
@@ -97,6 +103,12 @@ const envAllowUnenforcedSandboxLimits = "SANDBOX_ALLOW_UNENFORCED_LIMITS"
 
 // NewSandboxRunnerAdapter 构造沙箱 runner 适配器。
 func NewSandboxRunnerAdapter(logger zerolog.Logger) *SandboxRunnerAdapter {
+	return newSandboxRunnerAdapter(logger, runner.SandboxCapabilities())
+}
+
+// newSandboxRunnerAdapter 是注入声明的构造器：生产走 kit 的
+// SandboxCapabilities()，测试用它验证「声明读不懂 ⇒ fail-closed」。
+func newSandboxRunnerAdapter(logger zerolog.Logger, decl runner.Declaration) *SandboxRunnerAdapter {
 	opts := []runner.Option{
 		runner.WithTimeout(30 * time.Second),
 		runner.WithLimits(runner.Limits{
@@ -122,12 +134,22 @@ func NewSandboxRunnerAdapter(logger zerolog.Logger) *SandboxRunnerAdapter {
 		)
 	}
 
-	return &SandboxRunnerAdapter{r: runner.New(opts...)}
+	network, err := logSandboxEgress(logger, decl)
+	return &SandboxRunnerAdapter{
+		r:              runner.New(opts...),
+		network:        network,
+		declarationErr: err,
+	}
 }
 
 // Run 实现 copilot.BuildExecutor。env 非 nil 时显式交给 runner（C2：wasm
 // ABI 预检需要 GOOS/GOARCH/GOCACHE），nil 则继承父进程环境。
+//
+// 能力声明读不懂时在这里 fail-closed：不猜 runner 能拦住什么，也不起子进程。
 func (a *SandboxRunnerAdapter) Run(ctx context.Context, name string, args []string, workingDir string, env []string) (*bytes.Buffer, *bytes.Buffer, error) {
+	if a.declarationErr != nil {
+		return nil, nil, fmt.Errorf("sandbox build refused: %w", a.declarationErr)
+	}
 	return a.r.Run(ctx, name, args, runner.Options{Dir: workingDir, Env: env})
 }
 
@@ -150,12 +172,18 @@ func BuildCopilot(v *viper.Viper, chain copilot.ChainSink, assets copilot.AssetR
 	// 配了 sandbox URL 就把 build 腿派发到独立构建容器（无出网 / 只读根 /
 	// 非 root，与 ai-service 共享作业卷）；没配则保持原行为（本地 runner），
 	// 但生产里 working_dir 为空仍会在 copilot 里 fail-closed。
-	var executor copilot.BuildExecutor = NewSandboxRunnerAdapter(logger)
+	//
+	// 本地适配器只在真正要用时才构造：它启动期会按 kit 的能力声明报「出网
+	// 不可信」，远端容器模式下报这句话是误导（那条腿的收敛在 Compose 的
+	// internal 网络，不归 runner）。
+	var executor copilot.BuildExecutor
 	if sandboxURL := strings.TrimSpace(v.GetString("copilot.build_sandbox_url")); sandboxURL != "" {
 		executor = copilot.NewRemoteBuildExecutor(sandboxURL)
 		logger.Info().
 			Str("build_sandbox", sandboxURL).
 			Msg("copilot build step runs in the sandbox container")
+	} else {
+		executor = NewSandboxRunnerAdapter(logger)
 	}
 
 	copilotService := copilot.NewCopilotService().
