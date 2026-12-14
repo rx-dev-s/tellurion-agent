@@ -443,11 +443,13 @@ tools:
     description: >
       Fetch market regime analysis (bull/bear/sideways trend + volatility
       level + sentiment score) for a given symbol and date range. Defaults
-      to CSI 300 index (000300.SH) as the A-share market benchmark. Uses
-      moving-average crossover + volatility classification. Requires
-      sufficient OHLCV history (typically 200+ trading days). Use this
-      before strategy design to understand the prevailing market regime
-      and pick strategies that fit it.
+      to CSI 300 index (000300.SH) as the A-share market benchmark. Trend
+      is one of 'bull', 'bear' or 'sideways' — all three are reachable;
+      never assume a constant 'sideways'. The classification is produced by
+      the risk service and passed through unchanged. Requires sufficient
+      OHLCV history (typically 200+ trading days). Use this before strategy
+      design to understand the prevailing market regime and pick strategies
+      that fit it.
     endpoint: "/api/tools/get_market_regime"
     parameters:
       - name: start_date

@@ -113,7 +113,9 @@ func (t *GetMarketRegimeTool) Name() string { return "get_market_regime" }
 func (t *GetMarketRegimeTool) Description() string {
 	return "Fetch market regime analysis (bull/bear/sideways trend + volatility level + sentiment score) " +
 		"for a given symbol and date range. Defaults to CSI 300 index (000300.SH) as the A-share market benchmark. " +
-		"Uses moving-average crossover + volatility classification. Requires sufficient OHLCV history (typically 200+ trading days). " +
+		"Trend is one of 'bull', 'bear' or 'sideways' — all three are reachable; never assume a constant 'sideways'. " +
+		"The classification is produced by the risk service and passed through unchanged. " +
+		"Requires sufficient OHLCV history (typically 200+ trading days). " +
 		"Use this before strategy design to understand the prevailing market regime and pick strategies that fit it."
 }
 
@@ -149,7 +151,7 @@ func (t *GetMarketRegimeTool) OutputSchema() tools.OutputSchema {
 			{Name: "symbol", Type: "string", Description: "Analyzed symbol."},
 			{Name: "start_date", Type: "string", Description: "Analysis start date (YYYY-MM-DD)."},
 			{Name: "end_date", Type: "string", Description: "Analysis end date (YYYY-MM-DD)."},
-			{Name: "trend", Type: "string", Description: "Market trend classification: 'bull', 'bear', or 'sideways'."},
+			{Name: "trend", Type: "string", Description: "Market trend classification: 'bull', 'bear', or 'sideways'. All three are produced by the service; none is a fixed default."},
 			{Name: "volatility", Type: "string", Description: "Volatility level: 'low', 'medium', or 'high'."},
 			{Name: "sentiment", Type: "float", Description: "Sentiment score in [-1.0, 1.0]. Positive = bullish, negative = bearish."},
 			{Name: "as_of", Type: "string", Description: "Service-side timestamp when the regime was classified."},
