@@ -198,6 +198,10 @@ LLM 生成源码 → copilot 写作业目录（TMPDIR=/work/tmp，共享卷）
 ```
 
 - 选择规则：`COPILOT_BUILD_SANDBOX_URL` 非空 ⇒ 远端；空 ⇒ 进程内 runner（仅 CI / 开发机）。
+- **本地 runner 的装配断言（AGENT-V2-W5-MCP-SANDBOX-NETWORK-DECLARATION，2026-12-15）**：装配时读 kit 的 `runner.SandboxCapabilities()`，只认 `network` 一项——
+  - 声明读不懂（缺项 / 空值 / 未知状态）⇒ `BuildExecutor.Run` 直接拒跑（fail-closed，子进程零次）；
+  - `network != supported`（今天恒为 `unsupported`）⇒ 启动 WARN 明说「出网不可信」：LLM 生成的构建代码在这个 runner 里**没有出网隔离**，收敛只在部署侧（远端沙箱容器的 internal 无出网网络），不是 runner。
+  - 因此 `copilot.build_sandbox_url` 为空才是「出网不可信」的形态；配了远端沙箱时本地适配器根本不构造。
 - 沙箱**不**替代资产服务的编译门：这里只是本地预检，真编译仍在 `tellurion-strategy`。
 
 ## 4.2 终局 holdout 隔离（F6 · ODR-078 D6）

@@ -214,6 +214,7 @@ go test ./pkg/copilot -run TestQT32A_NilChainSink_FailsClosedBeforeCallingLLM -v
 | `资产登记失败：...` | strategy 资产服务不可达 / 拒绝（401 等） | 查 `STRATEGY_ASSET_URL` / `STRATEGY_ASSET_TOKEN` 与 strategy 服务 |
 | `生成链写不进去（ai.generation_chain）：...` | 链落库失败 | 查 DB 与 `ai.generation_chain`；这是 3.2 的变体 |
 | `...未过 promote 人工闸门，不进回测...` | **不是错误**：编译通过 + 已登记坐标，停在人工 promote 闸门 | 去 strategy 侧走 promote；本仓不代签 |
+| `sandbox build refused: sandbox capability declaration has no usable network entry ...` | kit 的 `SandboxCapabilities()` 里读不到可用的 `network` 项（缺项 / 空值 / 未知状态） | **不要绕过**：这是「没有声明就不假定能力」的 fail-closed。确认 `go.mod` 的 kit 版本带 `SandboxCapabilities()`，`go test ./cmd/ai -run TestSandboxCapabilitiesDeclareNetworkUnsupported -v` 看声明原文；仍缺项就报 kit owner |
 | `build_failed` 且 `build_error` 为空 | 运行镜像无 Go 工具链（`exec: "go": executable file not found`） | `docker compose ... exec ai-service sh -c 'command -v go'` 确认；当前单仓镜像无工具链，属已知边界 |
 
 **先看什么**
