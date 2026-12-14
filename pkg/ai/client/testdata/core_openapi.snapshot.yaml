@@ -124,6 +124,9 @@ paths:
         `run.backtest_results`、`quant.strategy_state`）。库断开或建表没跑到
         返回 503，负载均衡据此摘流量；`/healthz` 同时仍是 200，不触发重启。
         免鉴权、免限流（编排器不持有 token，且 429 会被读成「不 ready」）。
+        `checks` 里另有两项**不影响 200/503、但绝不报 ok**的降级标记：
+        `sandbox_pit_audit`（越权审计未接线）与 `universe_listing`
+        （上市窗口种子缺失 ⇒ 回测 universe 不按日在市过滤，退化为请求票池）。
       operationId: getReadyz
       responses:
         '200':
@@ -148,6 +151,18 @@ paths:
                       schema:
                         type: string
                         example: ok
+                      sandbox_pit_audit:
+                        type: string
+                        example: ok
+                        description: >-
+                          `ok` 或 `unavailable: <原因>`；后者表示越权会被拒绝但审计
+                          不落库（有痕的缺口），不影响 200 判定。
+                      universe_listing:
+                        type: string
+                        example: ok
+                        description: >-
+                          `ok` 或 `unavailable: <原因>`；后者表示上市窗口种子缺失，
+                          回测不按日在市过滤（universe 退化为请求票池），不影响 200 判定。
                   timestamp:
                     type: string
         '503':
@@ -867,6 +882,29 @@ paths:
                 type: object
         '400':
           $ref: '#/components/responses/BadRequest'
+
+  /api/backtest/cost-caliber:
+    get:
+      tags: [Backtest]
+      summary: Read engine effective cost caliber (single source of truth)
+      description: |
+        Returns the engine's effective slippage/commission — config value or
+        contracts `fees` default (slippage 0.001, commission 0.0003) — plus the
+        async fill_timing. Read-only, no side effects. The UI reads this instead
+        of mirroring constants, so locked_params never drifts from the engine.
+      operationId: getBacktestCostCaliber
+      responses:
+        '200':
+          description: Engine effective cost caliber
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slippage_rate: { type: number }
+                  commission_rate: { type: number }
+                  fill_timing: { type: string }
+                  source: { type: string }
 
   # ============================================================
   # WalkForward
@@ -2938,6 +2976,16 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateOrderRequest'
       responses:
+        '200':
+          description: |
+            Submit outcome was unknown (timeout / channel unavailable), and a
+            lookup by the same `client_order_id` found the order at the broker.
+            The body is the *previous* order with `recovered: true` — it is not
+            a new fill; do not submit again based on it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateOrderResponse'
         '201':
           description: |
             Order created.
@@ -2957,7 +3005,31 @@ paths:
             `decision_id` also lands here with `code=decision_id_required`
             (request-invalid, not a risk rejection — do not retry with other
             order parameters, supply the decision reference).
-          $ref: '#/components/responses/BadRequest'
+            F2 (ODR-079): this branch is a structured, UI-renderable conclusion —
+            `code` + `field` let the client point at the exact input, and
+            `error`/`message` carry the same human text (the SPA reads `error`,
+            other clients may read `message`); the order does **not** reach the
+            broker.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    description: Human-readable reason (display-safe).
+                  message:
+                    type: string
+                    description: Same text as `error`, for clients that read `message`.
+                  status:
+                    type: string
+                    description: '`invalid_request` for a client-side field error.'
+                  code:
+                    type: string
+                    description: '`decision_id_required` when `decision_id` is missing/blank.'
+                  field:
+                    type: string
+                    description: '`decision_id` — the field the client must supply.'
         '401':
           description: Missing or invalid access token
         '403':
@@ -3144,6 +3216,104 @@ paths:
                 $ref: '#/components/schemas/Error'
         '503':
           description: Kill-switch disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ============================================================
+  # Order ledger (F9 / ODR-078 D8)
+  # ============================================================
+  /api/execution/ledger:
+    get:
+      tags: [Execution]
+      summary: Read the local order ledger
+      description: |
+        Returns the latest ledger event per `client_order_id`, newest first.
+        The ledger is append-only (`quant.order_ledger`): submitted, recovered
+        after an unknown submit, emergency flatten, and reconciliation drift are
+        separate rows. A 503 means the ledger is not wired in this deployment —
+        it is never an empty list pretending "no orders".
+      operationId: listOrderLedger
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        '200':
+          description: Latest ledger entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count:
+                    type: integer
+                  orders:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrderLedgerEvent'
+        '503':
+          description: Order ledger not configured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/execution/ledger/reconcile:
+    post:
+      tags: [Execution]
+      summary: Reconcile the local ledger against broker state
+      description: |
+        For each latest ledger entry, queries the broker by `client_order_id`
+        and compares status. A mismatch appends one `reconciled` event to the
+        ledger (matched entries write nothing). This endpoint never submits or
+        cancels orders.
+      operationId: reconcileOrderLedger
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+                  default: 100
+                client_order_id:
+                  type: string
+                  description: Reconcile only this order (optional).
+      responses:
+        '200':
+          description: Reconciliation summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checked:
+                    type: integer
+                  matched:
+                    type: integer
+                  mismatched:
+                    type: integer
+                  errors:
+                    type: integer
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Order ledger or trader not configured
           content:
             application/json:
               schema:
@@ -4001,8 +4171,9 @@ paths:
       tags: [Data Proxy]
       summary: Get market index (served locally by core since 2026-11-10)
       description: >
-        网关从 **market.index_daily**（指数日线表；裁决 ⑰ 判给 core）取指数代码的
-        一期读数与上一期收盘（一趟窗口函数），**本地供数、不再反代 data-service**。
+        网关从 **market.index_daily**（指数日线表；2026-12-13 起归 tellurion-data，
+        core 只本地只读同一张物理表）取指数代码的一期读数与上一期收盘（一趟窗口函数），
+        **本地供数、不再反代 data-service**。
         旧反代在数据面退役后指向 data 的 `/market/index`，而 data 的兼容面不含这条
         ⇒ 404 → 502，ui 市场概览恒走「读数失败」空态（2026-11-10 实测）。
         两个选择器都生效：
@@ -4457,6 +4628,13 @@ paths:
 
         Upstream contract (owned by `ai-service`): `GET /api/explore/review/pending`
         → `200 {"pending": <int>, "as_of": "<RFC3339>"}`.
+
+        F8 (ODR-079): under a full-JWT deployment core mints a short-lived
+        `service:analysis` (role=service) access token with the shared
+        `JWT_SECRET` and sends it as `Authorization: Bearer …` on the upstream
+        call; without it the agent's global auth middleware answered `401` and
+        this source was permanently `unavailable`. In open-access deployments
+        no header is sent.
       operationId: getReviewPending
       responses:
         '200':
@@ -5102,6 +5280,45 @@ paths:
           description: Upstream response (pass-through)
         '503':
           description: ai-service unreachable
+
+  /api/research/terminal-eval:
+    post:
+      tags: [Data Proxy]
+      summary: 终局 holdout 评估（精确反代到 ai-service）
+      description: |
+        ODR-078 D6 的终局评估入口：在**隔离的 holdout 回测实例**上跑一次评估，
+        结果只记录到实验账本，不自动准入（通过 / 拒绝仍由人在采纳台账登记）。
+
+        与 `/api/explore/*` 等通配族的区别：这是**单条精确路径**，因为
+        `/api/research/*` 前缀归 orchestration 的研究账本（run / plan / replay），
+        整段反代会让两个宿主争同一前缀。core 只转发这一条，其余 `/api/research/*`
+        仍在本进程处理。
+
+        请求 / 响应形状以 `tellurion-agent:docs/api-schema.md` 为准；本文件只声明
+        「core 有这条入口」。上游未配置 holdout 实例（`TERMINAL_EVAL_HOLDOUT_BACKTEST_URL`
+        为空）时返回 503，不退化到主库。
+      operationId: proxyResearchTerminalEval
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: run_id / strategy / stock_pool / start_date / end_date / initial_capital / locked_params 必填；定义权威在 agent api-schema
+              additionalProperties: true
+      responses:
+        '200':
+          description: 评估回执（run_id / experiment_id / status / dataset_split / metrics / search_trials）
+        '400':
+          description: 入参不合法（缺必填字段 / initial_capital 非正）
+        '404':
+          description: run_id 在实验账本中不存在
+        '409':
+          description: 同一 run 已有终局评估（不重复评估）
+        '502':
+          description: holdout 回测实例返回错误
+        '503':
+          description: 未配置 holdout 实例，或 ai-service 不可达
 
   /api/sync/{path}:
     get:
@@ -6302,6 +6519,39 @@ components:
             Stable codes for biases this result carries by construction; today
             the only one is "same_close_fill" (set whenever fill_timing is
             same_close, per p0-round2-review 8.1).
+        universe_provenance:
+          type: object
+          description: >-
+            Where this run's stock pool came from (ODR-078 D5). ABSENT = not
+            annotated (results written before the annotation landed) — it must
+            NOT be read as pool_source=current.
+          properties:
+            pool_source:
+              type: string
+              enum: [point_in_time, current]
+              description: >-
+                point_in_time = filtered per replay day by the real listing
+                calendar; current = no calendar seed, the request pool was used
+                as-is (survivorship bias remains).
+            universe_size:
+              type: integer
+              description: Size of the frozen RunUniverse (sorted + deduped).
+            windows:
+              type: integer
+              description: Number of listing-calendar windows this run used.
+            delisted:
+              type: integer
+              description: Windows carrying a delist date.
+            uncovered:
+              type: integer
+              description: >-
+                Pool symbols absent from the calendar — they are dropped from
+                every replay day. Always 0 when degraded (not "fully covered":
+                the calendar was not consulted).
+            degraded:
+              type: boolean
+            reason:
+              type: string
         portfolio_values:
           type: array
           items:
@@ -6451,21 +6701,23 @@ components:
         walk_forward_params:
           type: object
           description: >-
-            切窗参数（交易日粒度）。字段名就是线上口径（snake_case）：服务端按
-            此名字绑定，改成 camelCase 会被静默忽略并按默认值跑。
+            切窗参数（交易日粒度）。**未知字段一律 400**（严格解码）：键名必须
+            与下面的 snake_case 完全一致，拼错不会被静默忽略。
           properties:
             train_days:
               type: integer
-              default: 250
+              description: 省略 = 250；显式 0 / 负数 400。
             test_days:
               type: integer
-              default: 60
+              description: 省略 = 60；显式 0 / 负数 400。
             step_days:
               type: integer
-              default: 60
+              description: 省略 = 60；显式 0 / 负数 400。
             min_train_days:
               type: integer
-              description: 缺省（或 <=0）= train_days / 2。
+              description: >-
+                省略 = 引擎按 train_days / 2 取；显式 0 / 负数非法（400）。
+                「0 = 由后端取 train/2」的旧口径已废止。
         purge_embargo:
           $ref: '#/components/schemas/PurgeEmbargoSpec'
         test_window_lock:
@@ -7202,8 +7454,11 @@ components:
 
     CreateOrderResponse:
       description: |
-        `POST /api/execution/orders` 的 201 响应：订单结果 + 闸门链结论。
+        `POST /api/execution/orders` 的响应：订单结果 + 闸门链结论。
 
+        正常受理是 **201**。若提交经历超时/通道不可用（结果 unknown），core 会按
+        同一 `client_order_id` 查单；查到则返回 **200** 且 `recovered: true`——
+        这是**此前那笔旧单**，不是本次新成交，调用方不得据此再下单。
         `risk_chain` 与逐门明细并列给出，不许只给明细——六道门全部未评估时，
         单看六个字段读起来仍然像「过了」。服务端未接线闸门链时该字段缺席
         （那时无法判断订单是否经风控裁决，客户端不得把缺席读成通过）。
@@ -7213,6 +7468,11 @@ components:
           properties:
             risk_chain:
               $ref: '#/components/schemas/RiskChainReport'
+            recovered:
+              type: boolean
+              description: >-
+                提交超时/不可用后按 `client_order_id` 查单命中的旧单（200 响应）。
+                缺省/`false` = 本次正常受理。
 
     RiskChainReport:
       description: |
@@ -7325,6 +7585,47 @@ components:
           type: string
         latency_ms:
           type: integer
+
+    OrderLedgerEvent:
+      type: object
+      description: |
+        One append-only order ledger event (F9). `event_type` is one of
+        `submitted` / `unknown_recovered` / `emergency_flatten` / `reconciled`.
+      properties:
+        seq:
+          type: integer
+          description: Database-generated sequence (read-only).
+        client_order_id:
+          type: string
+          description: Idempotency key and broker lookup key.
+        event_type:
+          type: string
+          enum: [submitted, unknown_recovered, emergency_flatten, reconciled]
+        decision_id:
+          type: string
+        symbol:
+          type: string
+          example: "600000.SH"
+        direction:
+          type: string
+        order_type:
+          type: string
+        quantity:
+          type: number
+        price:
+          type: number
+        broker_order_id:
+          type: string
+        status:
+          type: string
+        message:
+          type: string
+        source:
+          type: string
+          enum: [manual, emergency_flatten, reconcile]
+        as_of:
+          type: string
+          format: date-time
 
     ComplianceCheckRequest:
       type: object

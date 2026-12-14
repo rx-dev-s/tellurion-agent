@@ -32,7 +32,14 @@ func TestCalibration_GrowsAfterResolve_F7(t *testing.T) {
 	store := aistore.NewStoreWithPool(pool)
 
 	const proposal = "itest_f7_calibration_1"
-	_, _ = pool.Exec(ctx, "DELETE FROM ai.adoption_ledger WHERE proposal_id = $1", proposal)
+	// 台账是全表口径（/api/pipeline/calibration 不替调用方筛行），本用例写进去
+	// 的行必须自己删掉：否则同一 DB 上的下一轮套件（CI 的 -race 腿）会把这条
+	// 已回填行算进别人的校准集/快照。
+	cleanup := func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM ai.adoption_ledger WHERE proposal_id = $1", proposal)
+	}
+	defer cleanup()
+	cleanup()
 
 	_, err = store.InsertAdoptionDecision(ctx, aistore.AdoptionDecision{
 		ProposalID:        proposal,
