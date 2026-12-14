@@ -32,6 +32,7 @@ import (
 	"github.com/rs/zerolog"
 	kithttpserver "github.com/ruoxizhnya/tellurion-kit/httpserver"
 	kitobservability "github.com/ruoxizhnya/tellurion-kit/observability"
+	kitotel "github.com/ruoxizhnya/tellurion-kit/otel"
 	"github.com/spf13/viper"
 )
 
@@ -40,9 +41,21 @@ import (
 //
 // Service 标签沿用 "data" —— outbound 指标按 {service="data"} 聚合的既有
 // 口径不变（改口径会让历史面板断线）。
+//
+// ADR-054 D5：外层套 kit/otel 的 Transport，出站请求自动注入 traceparent
+// （Base 保持 observability 的 HTTPTransport，request_id 与指标口径不变）。
 var outboundHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
-	Transport: &kitobservability.HTTPTransport{Service: "data"},
+	Transport: kitotel.Transport{Base: &kitobservability.HTTPTransport{Service: "data"}},
+}
+
+// initTracing 按标准 OTel 环境变量装配追踪（ADR-054 D5）。
+//
+// 没有 OTEL_EXPORTER_OTLP_ENDPOINT 时是 no-op：不报错、不导出，但 propagator
+// 一定装上 —— 否则 traceparent 会在这一跳断掉，跨服务链路从这里开始就是残的。
+// 失败只降级为「无追踪」，不拖垮服务启动。
+func initTracing(service string) (func(context.Context) error, error) {
+	return kitotel.Init(context.Background(), kitotel.ConfigFromEnv(service))
 }
 
 // loadConfig 读取 YAML 配置。路径来自 CONFIG_PATH env，缺省用 defaultPath。
@@ -106,7 +119,7 @@ func initMetrics(logger zerolog.Logger) *kitobservability.Metrics {
 	)
 	outboundHTTPClient = &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: &kitobservability.HTTPTransport{Service: "data", Metrics: m},
+		Transport: kitotel.Transport{Base: &kitobservability.HTTPTransport{Service: "data", Metrics: m}},
 	}
 	logger.Info().Msg("observability: 4 core metrics registered (ADR-017 §1)")
 	return m

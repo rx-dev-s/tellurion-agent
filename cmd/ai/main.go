@@ -33,6 +33,7 @@ import (
 	kithttpserver "github.com/ruoxizhnya/tellurion-kit/httpserver"
 	kitlogging "github.com/ruoxizhnya/tellurion-kit/logging"
 	kitobservability "github.com/ruoxizhnya/tellurion-kit/observability"
+	kitotel "github.com/ruoxizhnya/tellurion-kit/otel"
 	"github.com/spf13/viper"
 	"tellurion-agent/pkg/ai"
 	"tellurion-agent/pkg/ai/client"
@@ -52,6 +53,14 @@ func main() {
 	}
 	logger := kitlogging.New(v.GetString("logging.level"), v.GetString("logging.format"), os.Stdout)
 	m := initMetrics(logger)
+
+	// ADR-054 D5：追踪初始化（无 OTLP endpoint 时是 no-op，只装 propagator）。
+	// shutdown 必须 defer —— batcher 里的 span 要在进程退出前 flush。
+	shutdownTracing, traceErr := initTracing("ai-service")
+	if traceErr != nil {
+		logger.Warn().Err(traceErr).Msg("observability: tracing disabled (init failed)")
+	}
+	defer func() { _ = shutdownTracing(context.Background()) }()
 
 	// 出站地址启动期体检：宿主机上若还留着容器 DNS（data-service 等），
 	// 在这里点名该注入的 env 并退出，而不是等第一次工具调用远处报错。
@@ -374,6 +383,9 @@ func openAccessWarning(host string, port int) string {
 func buildRouter(authSvc *kitauth.TokenService, mode authMode, v *viper.Viper, logger zerolog.Logger) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.Recovery())
+	// ADR-054 D5：追踪最外层 —— 被限流 / 鉴权 401/403 拒掉的请求也要有 span，
+	// 否则「为什么这个请求失败」在 Tempo 里查不到。
+	router.Use(kitotel.GinMiddleware("ai-service"))
 	router.Use(kithttpserver.CORS(kithttpserver.AllowedOrigins(v)))
 	router.Use(newRateLimiter(rateLimitPerMinute(v), time.Minute).Middleware())
 	router.Use(requestLogger(logger))
