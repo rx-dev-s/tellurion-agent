@@ -84,7 +84,8 @@ func (h *Host) WithClock(now func() time.Time) *Host {
 //  2. 调用校验（名字/版本/运行坐标/复现坐标/锁定参数/输入白名单）⇒ rejected；
 //  3. 合成入参（锁定 ⊕ 输入）并算复现坐标 ⇒ 缺版本坐标时 rejected；
 //  4. 经 tools.Registry 执行（载荷 / schema / 未知工具闸门都在这里）；
-//  5. 产物规整 + schema 校验 ⇒ 不合格记 output_invalid；
+//  5. 产物规整 + schema 校验 ⇒ 不合格记 output_invalid；诊断产物（DiagnosticReport）
+//     再核对身份坐标与本次 SkillSpec / SkillRun / 复现指纹一致（见 report.go）；
 //  6. 写审计；审计失败则结果不交付。
 func (h *Host) Invoke(ctx context.Context, spec SkillSpec, run SkillRun) (*SkillResult, error) {
 	start := h.now()
@@ -118,6 +119,9 @@ func (h *Host) Invoke(ctx context.Context, spec SkillSpec, run SkillRun) (*Skill
 		return nil, h.reject(ctx, start, spec, run, aistore.SkillOutcomeOutputInvalid, repro, nil, err)
 	}
 	if err := spec.validateOutput(output); err != nil {
+		return nil, h.reject(ctx, start, spec, run, aistore.SkillOutcomeOutputInvalid, repro, output, err)
+	}
+	if err := spec.validateReportIdentity(run, repro, output); err != nil {
 		return nil, h.reject(ctx, start, spec, run, aistore.SkillOutcomeOutputInvalid, repro, output, err)
 	}
 

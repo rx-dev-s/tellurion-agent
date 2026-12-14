@@ -30,6 +30,7 @@ period: 2026-12
 | `V-41` 记忆持久化腿 | `ai.experience` + `ai.experience_decisions`；重启后过期/矛盾/归因仍成立 | 2026-12-01 | 见提交 | [E-V41-3](../../reports/v2/E-V41-3/mutation.log) |
 | `V-41` 委员会生产接线 | 委员会按本轮真实产物开会；`Admission` 三态；未装配即报错 | 2026-12-01 | 见提交 | [E-V41-2](../../reports/v2/E-V41-2/mutation.log) |
 | `V-29 · I-V29.P3/P6`（E-V29-2 agent 腿） | 面向使用者的错误统一「owner / 点名 / 修法」，笼统文案构造期即拒 | 2026-12-01 | 见提交 | [E-V29-2](../../reports/v2/E-V29-2/mutation.log) |
+| `AGENT-V2-W5-SKILL-REPORT-SCHEMA` | 诊断产物 `SkillReport`：agent 侧 Output 声明与身份消费对齐 analytics v1（⏸ 解挂收口） | 2026-12-15 | 见提交 | [E-V40-2](../../reports/v2/E-V40-2/mutation.log) |
 
 ---
 
@@ -275,3 +276,22 @@ period: 2026-12
   - **共同缺陷**：两者都无法回答「这枚锁属于哪个策略版本」；A 的指纹把这两件事写进同一条链，才使得「改了 YAML ⇒ 指纹变 ⇒ 创建期拒」成为可判定的事实。
 - **⑥ 判据与证据**：`go test ./pkg/ai/yaml -run 'TestDeriveLock_|TestLockDeclaration_|TestGenerator_Writes' -v`、`go test ./pkg/ai/pipeline -run 'TestPipeline_(BacktestCarriesYAMLLock|MissingFillTimingBlocksBeforeRequest|LockDriftRejectedAtCreation|LockDriftAllowsNewStrategyVersion)' -v`、`go test ./cmd/ai -run 'TestHTTPBacktestRunner_(CarriesDeclaredLockedParams|NoLockWithoutDeclaration)' -v`；四条破坏验证（缺键补默认 / 指纹不覆盖锁值 / 去掉 drift 闸门 / 适配器丢 ctx 锁）见 `reports/v2/E-V40-1/mutation.log（候选 A 一节）`。真栈：镜像按 agent `c2f9ca7` 构建，explore run `7ec1764e` exp 15 `completed`（stopped=exhausted，admission passed），`params.locked_params` = `next_open`/`0.001`/`0.0003`、`lock_fingerprint` = `deea2461…`、`strategy_version` = `18d06bc1…`；对照 exp 14 仍是 `params_unlocked`，见 `reports/v2/E-V40-1/real-stack.log`。
 - **⑦ 边界**：指纹不进 wire（core 的 `locked_params` 严格三键，多键会被 400 `locked_params_invalid`，见 core `cmd/analysis/backtest_locked_params_test.go` 未知键用例），只留在 agent 侧记录；锁绑定已**持久化**到 `ai.lock_bindings`（主键 `strategy_version`，只增不改；冲突与「读不到台账」都 fail-closed；为什么落本仓见 `docs/db-schema.md` §4.3），跨进程不再是缺口；探索请求新增 `lock_declaration`（写进策略产物后再派生，用于口径对照/漂移演练，不绕开指纹与台账）。真栈演练：run `597bc3c9` 的 exp 16 completed 并绑定 `18d06bc1→deea2461`；run `218d5019`/`783cec20` 的 exp 17/18 仅把 YAML 锁值改成 same_close 即在**创建期**被 drift 拒、台账指纹未变、core 的 `run.backtest_results` 计数 14→14（零执行），见 `reports/v2/E-V40-1/real-stack-lock-bindings.log`。core 文档漂移（`openapi.yaml` 的 `initial_capital` 仍写 `default: 1000000` 且不在 required）**已由 core 侧修正**，本仓未改该文件。
+
+## 2026-12-15 收口
+
+### `AGENT-V2-W5-SKILL-REPORT-SCHEMA` · 诊断产物 `SkillReport` schema（agent 腿）✅ 2026-12-15
+
+> 设计点 `I-V40.P4` · 证据项 `E-V40-2`（agent 契约腿 / analytics 腿分记）· 上游台账原文见下 ①~⑥
+
+- **① 目标（原文）**：结构化诊断产物（切片、敏感性、换手、回撤归因）字段稳定，不合 schema 拒绝发布。
+- **② 实测现状（2026-12-01，原文）**：agent 侧只校验**技能自己声明的产物字段**（`SkillSpec.Output`：缺字段 / null / 类型不符 / 非对象即失败）；诊断产物的跨仓 schema 在 analytics `internal/analysis/report.go`，本仓不持有那份定义，也**不复制**。
+- **③ 为什么不在 agent 做（原文）**：产物 schema 的 owner 是产出诊断的 analytics；agent 侧再写一份就是第二个真相源，改一处必然漂移。
+- **④ 交接给谁（原文）**：analytics 定义并版本化 `SkillReport`；之后本仓把技能的 `Output` 声明对齐那份 schema（只引用字段名与类型，不复制取值域）。
+- **⑤ 验收（原文，E-V40-2 analytics 腿）**：`go test ./internal/analysis -run TestSkillReportSchema -v`（analytics 仓，不在本仓声称）。
+- **⑥ 重开条件（原文）**：analytics 发布 `SkillReport` schema → 本仓对齐技能声明并补联调。**E-V40-2 的契约腿已在 agent 收口**，analytics 腿未覆盖。
+- **⑦ 重开判定（2026-12-15）**：重开条件成立 —— analytics 的 `SkillReport` v1（`schema_id=analysis.skill_report`、`schema_version=v1`，逐条 fail-closed 的 `Validate`，实现 `internal/analysis/skill_report.go`、口径该仓 `docs/api-schema.md` §8）于 2026-12-04 发布，PR #3 已合入该仓 main；该仓台账 `SKILL-REPORT-SCHEMA` 2026-12-15 复核全绿并写明「上游 `tellurion-agent:docs/TASKS.md` 条目仍 ⏸，待其对齐 `Output` 声明后自行重开」。本仓据此把条目自 ⏸ 解挂并同日施工收口。
+- **⑧ 落点（只做本仓该做的两件事）**：
+  1. **声明对齐**：`pkg/ai/skill/spec.go` 新增 `SkillSpec.DiagnosticReport`；`pkg/ai/skill/report.go` 的 `ReportOutput()` 返回与 analytics 必填信封对齐的产物声明（只引用字段名与类型：`schema_id` / `schema_version` / `skill_name` / `skill_version` / `run_id` / `terminal_state` / `coordinates`）。`DiagnosticReport=true` 时 `Validate` 要求 `Output.Fields` 与之逐项一致：少声明、多声明、类型不符都在声明期拒绝（`ErrInvalidSpec` + 三要素），**条件必填**的 `output` / `output_hash` / `error` 不写进本仓的「声明了就必须产出」模型。
+  2. **消费对齐**：`pkg/ai/skill/host.go` 在产物过 schema 后调 `validateReportIdentity`，核对本仓自己拥有的身份坐标 —— `skill_name` / `skill_version` / `run_id` / `coordinates.tool` / `coordinates.params_hash`（= `BuildRepro` 的 `ParamsHash`）必须与本次 `SkillSpec` / `SkillRun` 一致，`coordinates.data_version` 只在本次调用**登记了**数据版本时比对（空 = 未登记，不补值、不判漂移）；不一致按 `output_invalid` 拒绝并留证（工具已执行这一事实照记）。
+- **⑨ 判据与证据**：`go test ./pkg/ai/skill -run 'TestReportOutputMatchesPublishedSchema|TestSkillReportDeclarationAlignment|TestSkillRunHost_DiagnosticReport' -count=1 -v`（3 个用例 / 17 个子用例全绿，含「必填信封字段清单逐项锚定」与 6 条身份漂移各一子用例）；两条破坏验证（M1 摘掉宿主的身份核对 ⇒ 6 条漂移子用例红、`EXIT=1`；M2 让 `validateReportDeclaration` 恒返回 nil ⇒ 三条声明对齐子用例红、`EXIT=1`；两者逐字节还原后 `SHA256` 与改动前一致、`EXIT=0`）见 `reports/v2/E-V40-2/mutation.log` 的「2026-12-15 诊断产物对齐」节。全量 `gofmt -l .`（空）/ `go build ./...` / `go vet ./...` / `go test ./... -count=1` 绿；真库腿本轮未涉及（`TEST_DATABASE_DSN` 未设，库侧用例按设计 SKIP）。
+- **⑩ 边界（不声称的部分）**：取值域与条件必填（`schema_id` / `schema_version` 合法值、`terminal_state` 词表、`output` 与 `output_hash` 的口径与一致性、`failed` 时 `error` 必填）仍归 analytics 的 `Validate`，本仓不复制、不自造诊断字段；未改 `tellurion-contracts`，未新增任何 agent 自有的诊断字段；`E-V40-2` 的 analytics 腿（`TestSkillReportSchema`）与本仓契约腿**分腿登记**，本仓不声称 analytics 腿通过；生产链路尚无诊断报告产出方（本包仍是库），因此没有端到端联调腿。

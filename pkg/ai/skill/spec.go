@@ -6,12 +6,12 @@
 // 入参 schema 校验都在那里），本包不新开执行面、也不放宽任何既有闸门。
 //
 // **契约边界（重要）**：这里的类型是 **agent 内部契约**，不是跨仓 wire 形状。
-// tellurion-contracts 里没有 SkillSpec / SkillRun；core 的回测入口也还不接受
-// `locked_params`（I-V40.P2 落点在 core），analytics 也还没有 `SkillReport`
-// （I-V40.P4 落点在 analytics）。因此本包不定义跨仓 JSON 语义、不假装别的仓
-// 认这些字段；需要跨仓 wire 的部分挂起，条件写在 docs/TASKS.md 的
-// AGENT-V2-W5-SKILL-LOCKED-PARAMS / AGENT-V2-W5-SKILL-HOST-ORCH /
-// AGENT-V2-W5-SKILL-REPORT-SCHEMA 三条里。
+// tellurion-contracts 里没有 SkillSpec / SkillRun；core 的回测入口强制
+// `locked_params`（I-V40.P2 落点在 core），analytics 已发布 `SkillReport` v1
+// （I-V40.P4 落点在 analytics）—— 本包只**引用**那份 schema 的字段名与类型做声明
+// 对齐（见 report.go），不复制定义、不替它判取值域。因此本包不定义跨仓 JSON 语义、
+// 不假装别的仓认这些字段；仍挂起的是队列宿主（条件写在 docs/TASKS.md 的
+// AGENT-V2-W5-SKILL-HOST-ORCH 一条里）。
 package skill
 
 import (
@@ -77,14 +77,18 @@ func (e *LockedParamError) Unwrap() []error {
 //     （口径复用 tools.ValidateArgs：缺必填 / 类型不符 / 未知字段都拒）。
 //   - Output：产物 schema。只有 Type=="object" 且 Fields 非空时才成立；
 //     **每个声明字段都必须产出**（缺字段即失败，E-V40-2）。
+//   - DiagnosticReport：产物是 analytics 已发布的 `SkillReport` v1 诊断产物。
+//     置 true 时 Output 必须与 `ReportOutput()` 逐项一致，宿主还会核对产物里的
+//     身份坐标与本次执行一致（见 report.go）。
 type SkillSpec struct {
-	Name         string
-	Version      string
-	Description  string
-	Tool         string
-	LockedParams map[string]interface{}
-	Inputs       []tools.Parameter
-	Output       tools.OutputSchema
+	Name             string
+	Version          string
+	Description      string
+	Tool             string
+	LockedParams     map[string]interface{}
+	Inputs           []tools.Parameter
+	Output           tools.OutputSchema
+	DiagnosticReport bool
 }
 
 // specError 把声明期拒绝折成三要素错误（E-V29-2）：策略定义的问题、
@@ -194,6 +198,9 @@ func (s SkillSpec) Validate() error {
 					s.Name, field.Name, field.Type),
 				"改用 string/float/number/int/bool/[]string/array/object 之一")
 		}
+	}
+	if s.DiagnosticReport {
+		return s.validateReportDeclaration()
 	}
 	return nil
 }
