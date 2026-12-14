@@ -9,7 +9,7 @@ require (
 	github.com/prometheus/client_golang v1.23.2
 	github.com/rs/zerolog v1.33.0
 	github.com/ruoxizhnya/tellurion-contracts v0.33.0
-	github.com/ruoxizhnya/tellurion-kit v0.9.0
+	github.com/ruoxizhnya/tellurion-kit v0.9.1
 	github.com/spf13/viper v1.18.2
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/text v0.44.0
