@@ -46,3 +46,67 @@ E-V40-2 · Skill 契约与产物 schema（V-40 · I-V40.P1，宿主执行入口�
 结论
     「产物缺字段即失败」不是一句注释：去掉校验立刻红，还原立刻绿；
     锁定参数覆盖与注册表闸门两条由工具调用计数 0 直接钉住（拒绝发生在执行之前）。
+
+================================================================
+2026-12-15 · 诊断产物对齐腿（AGENT-V2-W5-SKILL-REPORT-SCHEMA 解挂收口）
+================================================================
+
+上游：analytics `SkillReport` v1（`schema_id=analysis.skill_report` / `schema_version=v1`）
+      2026-12-04 发布、PR #3 合入该仓 main；本仓只对齐字段名/类型与身份坐标。
+
+判据命令（命中真实用例）
+    go test ./pkg/ai/skill -run 'TestReportOutputMatchesPublishedSchema|TestSkillReportDeclarationAlignment|TestSkillRunHost_DiagnosticReport' -count=1 -v
+
+实测（改动后工作树，提交前）
+    3 个用例 / 17 个子用例全绿：
+      TestReportOutputMatchesPublishedSchema（必填信封字段清单逐项锚定，且 output / output_hash / error 不进必填声明）
+      TestSkillReportDeclarationAlignment（5：对齐声明通过 / 非诊断技能不受约束 / 缺字段 / 类型不符 / 多声明条件字段）
+      TestSkillRunHost_DiagnosticReport（10：身份一致交付 + 6 条身份漂移各一 + 未登记 data_version 不判漂移 + 非诊断技能不核对）
+    go test ./pkg/ai/skill -count=1 ⇒ ok（整包绿）
+
+破坏验证纪律：在临时副本 /tmp/wt-v40-report（工作树快照，非共享工作树）里改坏 → 跑 → 还原。
+
+M1 · pkg/ai/skill/host.go：删掉宿主里的身份核对三行
+     （`if err := spec.validateReportIdentity(run, repro, output); err != nil { ... }`）
+      go test ./pkg/ai/skill -run TestSkillRunHost_DiagnosticReport -count=1
+      ⇒ FAIL：
+          --- FAIL: TestSkillRunHost_DiagnosticReport/产物身份与本次执行不一致_⇒_output_invalid/skill_name
+          --- FAIL: ... /skill_version  ... /run_id  ... /coordinates.tool
+          --- FAIL: ... /coordinates.params_hash  ... /coordinates.data_version
+              Error: An error is expected but got nil.
+      MUTATION_M1_EXIT=1（非 0）
+
+      还原（把改动后的 host.go 拷回副本）与哈希：
+        host.go 改动前 SHA256 = 6119fd0d3654588b6e045153beccbc8484359499d1c70a447c215e19d0575be2
+        host.go 还原后 SHA256 = 6119fd0d3654588b6e045153beccbc8484359499d1c70a447c215e19d0575be2
+        两处 SHA256 **逐字节一致**（byte-identical）。
+
+      复绿：
+        go test ./pkg/ai/skill -run TestSkillRunHost_DiagnosticReport -count=1
+        ok  	tellurion-agent/pkg/ai/skill	0.008s
+        RESTORED_M1_EXIT=0（exit 0）
+
+M2 · pkg/ai/skill/report.go：让 validateReportDeclaration 恒返回 nil（声明对齐失效）
+      go test ./pkg/ai/skill -run TestSkillReportDeclarationAlignment -count=1
+      ⇒ FAIL：
+          --- FAIL: TestSkillReportDeclarationAlignment/缺必填字段_⇒_拒绝并点名
+          --- FAIL: TestSkillReportDeclarationAlignment/字段类型不符_⇒_拒绝并点名
+          --- FAIL: TestSkillReportDeclarationAlignment/多声明条件字段_⇒_拒绝（不许把条件必填写成无条件必填）
+              Error: An error is expected but got nil.
+      MUTATION_M2_EXIT=1（非 0）
+
+      还原与哈希：
+        report.go 改动前 SHA256 = bed274a746fc210530d70a0a191cee3306ebab37961fe09fdb7a8318c3ded9a8
+        report.go 还原后 SHA256 = bed274a746fc210530d70a0a191cee3306ebab37961fe09fdb7a8318c3ded9a8
+        两处 SHA256 **逐字节一致**（byte-identical）。
+
+      复绿：
+        go test ./pkg/ai/skill -count=1
+        ok  	tellurion-agent/pkg/ai/skill	0.009s
+        RESTORED_M2_EXIT=0（exit 0）
+
+结论
+    声明对齐与身份消费都不是注释：去掉任一闸门立刻红，逐字节还原立刻绿。
+边界
+    本日志不声称 analytics 腿（`TestSkillReportSchema`）通过；取值域与条件必填判定归 analytics，
+    本仓只锚字段名/类型与本仓自己的身份坐标。真库腿本轮未涉及。

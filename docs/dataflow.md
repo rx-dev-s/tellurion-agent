@@ -105,15 +105,16 @@ POST /api/copilot/generate
 
 ### Skill 契约调用（V-40 / E-V40-2、E-V40-3、E-V40-4）
 
-> 现状：契约是 **agent 内部契约**（`pkg/ai/skill`），不是跨仓 wire —— contracts 无 `SkillSpec`/`SkillRun`，analytics 无 `SkillReport`。队列宿主在 orch，均挂起（见 `docs/TASKS.md` 的三条 ⏸）。
+> 现状：契约是 **agent 内部契约**（`pkg/ai/skill`），不是跨仓 wire —— contracts 无 `SkillSpec`/`SkillRun`。诊断产物的 schema owner 是 analytics：该仓 2026-12-04 已发布 `SkillReport` v1（`internal/analysis/skill_report.go`，口径在其 `docs/api-schema.md` §8）；本仓只按**字段名与类型**对齐声明并核对身份坐标（步骤 5b），不复制那份定义、不判它的取值域。队列宿主在 orch（该仓 `ORCH-V2-P2D-SKILL-EXEC` 已 ✅ 2026-12-04），agent 侧调用面仍挂起（见 `docs/TASKS.md` 的 `AGENT-V2-W5-SKILL-HOST-ORCH`）。
 
 顺序（每一步的拒绝都写一行 `ai.skill_runs`）：
 
-1. 声明校验 `spec.Validate()`：技能名/版本/执行工具齐全；锁定参数非空键非 nil；输入不含与锁定参数同名项、类型在 `tools` 词表内；产物必须是声明了字段的 object；绑定工具在副作用表里不是 `admin` 级（未登记工具按 fail-closed 就是 admin）。不合格记 `spec_invalid`；
+1. 声明校验 `spec.Validate()`：技能名/版本/执行工具齐全；锁定参数非空键非 nil；输入不含与锁定参数同名项、类型在 `tools` 词表内；产物必须是声明了字段的 object（`DiagnosticReport=true` 时还必须与 `ReportOutput()` 逐项一致 —— 少声明、多声明、类型不符都拒）；绑定工具在副作用表里不是 `admin` 级（未登记工具按 fail-closed 就是 admin）。不合格记 `spec_invalid`；
 2. 调用校验 `run.validateAgainst(spec)`：技能名+版本必须与声明一致（版本与结果绑定）、`RunID` 与 `ModelVersion` 必填、输入里出现任何锁定参数键 ⇒ `LockedParamError`（同时可按 `ErrLockedParamOverride` / `ErrInvalidRun` 分类），其余输入走 `tools.ValidateArgs`。不合格记 `rejected`；
 3. 合成入参 = 锁定参数 ⊕ 允许输入；算版本指纹 `BuildRepro`（skill/版本/工具/模型/参数摘要，参数按 JSON 键序规范化）。缺任一坐标 ⇒ `ErrNotReproducible`，不凑哈希；
 4. 经 `tools.Registry.Execute` 执行（可执行载荷闸门 → 入参 schema 闸门 → 工具执行），**不旁路**；失败记 `error`；
 5. 产物 JSON 规整 + 按声明逐字段校验（缺失/null/类型不符/非对象 ⇒ `ErrOutputSchema`，记 `output_invalid`）；
+5b. **诊断产物身份核对**（声明 `DiagnosticReport` 时）：`skill_name` / `skill_version` / `run_id` / `coordinates.tool` / `coordinates.params_hash` 必须与本次 `SkillSpec` / `SkillRun` / `BuildRepro` 一致，`coordinates.data_version` 只在本次调用**登记了**数据版本时比对（空 = 未登记，不补值、不判漂移）；不一致同样记 `output_invalid`（工具已执行这一事实照记，不掩盖）。**取值域归 analytics**：`schema_id` / `schema_version` 的合法值、`terminal_state` 词表、`output` 与 `output_hash` 的口径与一致性、`failed` 时 `error` 必填，都由 analytics 的 `Validate` 判定，本仓不复制；
 6. 写审计：`ok` 行带指纹、入参/产物摘要、`tool`、`data_version`、`model_version`；**审计写不进去则结果不算交付**（`ErrSkillAuditUnavailable`）。
 
 审计口径：`ai.skill_runs` 一行 = 一次尝试（`ok｜error｜rejected｜spec_invalid｜output_invalid`），只落摘要与版本坐标；`tool` 是**绑定的执行体**（被拒绝时也记），不是成功调用流水；`data_version` 为空 = 未登记。
