@@ -6,14 +6,14 @@
 #
 # 模块缓存来自构建期的 `go mod download`：沙箱无出网，生成代码所需的依赖必须
 # 已在镜像里，否则编译失败（这是有意的信任边界，不是缺陷）。
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /out/buildsandbox ./cmd/buildsandbox
 
-FROM golang:1.26.11-alpine
+FROM golang:1.26.12-alpine
 RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /work /work/.cache/go-build /work/.tmp
 COPY --from=build /go/pkg/mod /go/pkg/mod
