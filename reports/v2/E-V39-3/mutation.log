@@ -1,0 +1,87 @@
+E-V39-3 · 沙箱核心能力声明与运行时一致（AGENT-V2-W5-MCP-SANDBOX-NETWORK-DECLARATION，agent 腿）
+=========================================================================================
+
+日期：2026-12-15
+范围：只做 agent 侧消费腿（读声明 + 装配断言 + 测试）。未改 kit / core，未复制能力表，未新增能力。
+
+一、重开条件核对（先判后做）
+--------------------------
+- 条件（docs/TASKS.md ⑥）：kit 发布带 `network=unsupported` 声明（或真的实现网络隔离）的版本。
+- 事实：kit `CHANGELOG.md` v0.8.0（2026-12-06 发版）新增 `sandbox/runner.SandboxCapabilities() (Declaration)`，
+  `network` / `filesystem_chroot` / `syscall_filter` 全平台 `unsupported`；本仓 `go.mod` pin `tellurion-kit v0.9.0`
+  （≥ v0.8.0）。⇒ 重开条件成立，agent 腿可执行。
+
+二、kit 腿复核（pin 版本，命中真实用例，不是零匹配绿）
+--------------------------------------------------
+命令（在 `tellurion-kit@v0.9.0` 的只读副本上跑；module cache 本身只读，故复制到 /tmp 后执行，
+未改动 kit 源码）：
+    go test ./sandbox/runner -run 'TestCapabilityDeclared|TestCapabilityDeclarationMatchesRuntime' -count=1 -v
+
+实测（2026-12-15）：
+    --- PASS: TestCapabilityDeclared (0.00s)
+    --- PASS: TestCapabilityDeclarationMatchesRuntime (0.00s)
+    ok  	github.com/ruoxizhnya/tellurion-kit/sandbox/runner	0.006s
+判读：`TestCapabilityDeclared` 逐平台**字面值**断言十条能力（network 恒 `unsupported` 且有 Detail），
+`TestCapabilityDeclarationMatchesRuntime` 逐 `Limits` 字段驱动 `prepareArgv()` 对齐声明。
+⇒ E-V39-3 的 kit 腿在**本仓 pin 的版本**上可核实。
+
+三、agent 腿判据（命中真实用例）
+------------------------------
+    go test ./cmd/ai -run 'TestSandboxCapabilitiesDeclareNetworkUnsupported|TestSandboxEgressSupport|TestEgressUntrusted|TestSandboxRunnerAdapter_' -count=1 -v
+
+实测（2026-12-15）：
+    --- PASS: TestSandboxCapabilitiesDeclareNetworkUnsupported (0.00s)
+    --- PASS: TestSandboxEgressSupport (0.00s)                 [7 子用例]
+    --- PASS: TestEgressUntrusted (0.00s)
+    --- PASS: TestSandboxRunnerAdapter_RefusesBuildWhenDeclarationUnusable (0.00s)
+    --- PASS: TestSandboxRunnerAdapter_LogsUntrustedEgress (0.00s)  [2 子用例]
+    --- PASS: TestSandboxRunnerAdapter_RunsWhenDeclarationReadable (0.01s)
+    ok  	tellurion-agent/cmd/ai	0.042s
+
+覆盖：本仓 pin 的 kit 真声明里 network 可读且为 unsupported（声明一漂移就红）；四态映射；
+缺 network 项 / 空状态 / 未知状态三种「读不懂」；声明读不懂时 Run 一次子进程都不起（用不存在的
+命令名证明没执行到 exec）；WARN 文案含平台与 `network=unsupported`；声明 supported 时不报不可信；
+声明读得懂时正常执行（回归护栏）。
+
+四、破坏验证（改坏 → 复红 → 逐字节还原 → 复绿）
+--------------------------------------------
+基线 SHA256：
+    cmd/ai/sandbox_capability.go = bfc568c1508ffdfdea35f80b4f4bd0f8ee067df9e108aac79f9769396038850c
+    cmd/ai/builders.go           = e42c5d505a52f5687e0da8d163ce137bc42c29a8d45294bfde7dac3c158a5bdb
+
+M1 · `sandboxEgressSupport`：缺 `network` 项时 `return runner.SupportSupported, nil`（未声明即当有能力）
+    go test ./cmd/ai -run 'TestSandboxCapabilitiesDeclareNetworkUnsupported|TestSandboxEgressSupport|TestSandboxRunnerAdapter_' -count=1
+    ⇒ FAIL：TestSandboxEgressSupport/缺_network_项（期望错误，得到 nil）、
+            TestSandboxRunnerAdapter_RefusesBuildWhenDeclarationUnusable（declarationErr 变 nil）
+    MUTATION_M1_EXIT=1
+    还原后 SHA256 = bfc568c1…38850c（与基线逐字节一致），同命令 EXIT=0。
+
+M2 · `SandboxRunnerAdapter.Run`：删掉 `declarationErr` 闸门（声明读不懂也照跑）
+    go test ./cmd/ai -run TestSandboxRunnerAdapter_RefusesBuildWhenDeclarationUnusable -count=1
+    ⇒ FAIL：stdout/stderr 不再是 nil —— stderr 原文 `…exec: sandbox-assert-should-not-run: not found`，
+      即子进程**真的被尝试执行**，fail-closed 消失了
+    MUTATION_M2_EXIT=1
+    还原后 SHA256 = e42c5d50…8a5bdb（与基线逐字节一致），同命令 EXIT=0。
+
+M3 · `egressUntrusted`：恒 `return false`（永远可信，WARN 不再出现）
+    go test ./cmd/ai -run 'TestSandboxRunnerAdapter_LogsUntrustedEgress|TestEgressUntrusted' -count=1
+    ⇒ FAIL：不满足 `NOT isolated` / `"network":"unsupported"` / `"level":"warn"` 三条断言
+    MUTATION_M3_EXIT=1
+    还原后 SHA256 = bfc568c1…38850c（与基线逐字节一致），同命令 EXIT=0。
+
+五、门禁实测（2026-12-15）
+------------------------
+    gofmt -l .            ⇒ 无输出
+    go build ./...        ⇒ EXIT=0
+    go vet ./...          ⇒ EXIT=0
+    go test ./... -count=1 -p 1  ⇒ 全部 ok（DB 腿无 TEST_DATABASE_DSN，按设计 skip；见下「未跑项」）
+    go test ./cmd/ai -run '…' -count=1（上文三、四条）⇒ EXIT=0
+
+六、未做 / 不可达
+----------------
+- core `pkg/sandbox` 的读写/进程限制腿：不在本工作区（只 checkout 了 tellurion-agent），本轮**未核**；
+  E-V39-3 的 core 部分不由本仓声称。
+- 真库腿 / 真栈：本轮改动只碰装配期日志与 fail-closed 分支，未涉及 DB；`TEST_DATABASE_DSN` 未提供，
+  DB 用例按设计 skip。未起 compose 栈做端到端构建（没有需要新验证的运行时行为，且镜像内无 Go 工具链的
+  已知边界未变）。
+- `-race`：本机无 CI 的 postgres service，未跑 `-race` 全量；CI 会跑。
