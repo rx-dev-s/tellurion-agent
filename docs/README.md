@@ -33,6 +33,7 @@ verified-by: 2026-12-01 文档地图新增 `requests/`（对其它仓的最小�
 | [`api-schema.md`](api-schema.md) | **对外接口唯一真相源** + 错误码 / 幂等 / 兼容 | 改接口的人 |
 | [`dataflow.md`](dataflow.md) | 数据流向、时序、fail-closed 点、不变量 | 改链路的人 |
 | [`runbook.md`](runbook.md) | 运维手册：启动、健康检查、配额与故障排查（**不是给 agent 的上下文**，是值班用） | 值班 / 运维 |
+| [`s1-evidence-pipeline.md`](s1-evidence-pipeline.md) | S1 1a 探索证据管线：驱动用法、证据 schema、三类结果表与 CI artifact 路径口径（**不含 S1 出口结论**） | 跑 S1 证据的人 |
 | [`archive/contracts-import-replacement-2026-10-23.md`](archive/contracts-import-replacement-2026-10-23.md) | S1 下游腿 agent 侧 import 全替清单（A4 产出 / B4 输入，**已执行并归档**） | 只读 |
 | [`s3-decoupling-plan.md`](s3-decoupling-plan.md) | S3 去 core 实现包 import 的 15 包拆解清单：三类归属、逐包动作、子批顺序、core 侧前置（B6 产出；**S3-a~d 已全部执行，2026-10-25**） | 查 S3 决策与施工记录时 |
 | [`TASKS.md`](TASKS.md) | 可执行任务（六字段） | 每个人 |

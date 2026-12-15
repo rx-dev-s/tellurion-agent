@@ -1,0 +1,34 @@
+{
+  "schema": "agent.s1.explore_evidence/v1",
+  "generated_at": "2026-12-15T11:54:02.094258561Z",
+  "status": "blocked",
+  "not_s1_exit_evidence": true,
+  "evidence_statement": "blocked：未执行任何真实轮次（前置条件不满足，缺什么见 missing）",
+  "params": {
+    "rounds": 100,
+    "strategy": "tpe",
+    "mode": "live",
+    "phase": "pre-run",
+    "seed": 20261215,
+    "max_tries": 20,
+    "description": "S1 1a 确定性探索证据：低波动动量方向",
+    "base_url": "http://127.0.0.1:8085",
+    "dataset": {
+      "dataset_ref": "\u003cunavailable\u003e",
+      "dataset_sha256": "",
+      "dataset_bytes": 0
+    }
+  },
+  "missing": [
+    "agent 不可达：GET http://127.0.0.1:8085/healthz 与 /health 均失败（Get \"http://127.0.0.1:8085/health\": dial tcp 127.0.0.1:8085: connect: connection refused）",
+    "隔离全栈未运行：真实轮次需要 agent + core + data + PG16 的隔离环境；本驱动不连共享 tellurion-next，也不拿它凑证据",
+    "真实轮次需要数据 / 回测资源与授权消耗（S1 本身不需要 LLM，本驱动不调用模型）",
+    "数据集清单未提供（-dataset）：没有内容哈希就无法把轮次归因到一份数据，拒绝开跑"
+  ],
+  "counts": {
+    "total": 100,
+    "success": 0,
+    "failure": 0,
+    "not_executed": 100
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "agent.s1.explore_evidence/v1",
+  "generated_at": "2026-12-15T11:54:01.749906904Z",
+  "status": "dry_run",
+  "not_s1_exit_evidence": true,
+  "evidence_statement": "dry-run 合成自检：全部轮次为进程内模拟，不产生真实回测，不是 S1 出口证据",
+  "params": {
+    "rounds": 100,
+    "strategy": "tpe",
+    "mode": "dry-run",
+    "phase": "dry-run",
+    "seed": 20261215,
+    "max_tries": 20,
+    "description": "S1 1a 确定性探索证据：低波动动量方向",
+    "dataset": {
+      "dataset_ref": "\u003csynthetic:dry-run\u003e",
+      "dataset_sha256": "sha256:508a0969db333bf1351cf909ed84b28c3a8ebaab1e2d45086c76e93ae4935cec",
+      "dataset_bytes": 0
+    },
+    "dry_fail_every": 10
+  },
+  "counts": {
+    "total": 100,
+    "success": 90,
+    "failure": 10,
+    "not_executed": 0
+  }
+}
