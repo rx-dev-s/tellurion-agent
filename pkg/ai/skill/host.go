@@ -14,6 +14,11 @@ import (
 
 // 技能宿主执行入口（V-40 · I-V40.P1/P3 的 agent 侧实现面）。
 //
+// 本包是**进程内契约**：`Host.Invoke` 只供本进程装配调用，无跨仓 wire / 无生产
+// 服务面。技能执行面已定格为 tellurion-orchestration 的队列宿主 + core 的
+// `POST /api/backtest`（该仓 `docs/adr/0005-skill-host-execution.md` 明确否决
+// 「orch 直接调 agent 的 Host.Invoke」），本仓不对外承诺技能执行端点。
+//
 // 三条边界写死在装配与调用顺序里：
 //  1. **执行不绕过既有闸门**：宿主只持有 *tools.Registry，调用一律走
 //     Registry.Execute —— 可执行载荷检测、入参 schema 校验、未知工具拒绝都是
