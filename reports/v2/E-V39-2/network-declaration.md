@@ -3,7 +3,7 @@
 - 日期：2026-12-01
 - 提交：`8662244`（代码 + ADR）
 - 口径：`docs/adr/0004-mcp-tool-egress-declaration.md`
-- 关联：V-39（`I-V39.P3/P6`）agent 侧；**不声称** `E-V39-3`（沙箱 `network=unsupported` 在 kit/core，条目仍 ⏸）
+- 关联：V-39（`I-V39.P3/P6`）agent 侧；`E-V39-3` 的沙箱 `network=unsupported` 由 kit 声明为唯一真相，core 腿 N/A：对象已退役（core PR #20），本条不声称该判据
 
 ## 1. 设计缺口（先报后做）
 
