@@ -128,11 +128,9 @@ func robustnessProbability(r RobustnessResult, hasNeighbors bool) float64 {
 	// 高原面积要按中心的高度打折：一片位于零附近的平原仍然是平原，
 	// 但没人该在上面建房子。取证时真踩到过 —— 中心 Sharpe=0.03、
 	// 邻域紧贴中心，高原面积 1.00，概率直接给到 1.000，荒唐。
-	level := 1.0
+	level := 0.0
 	if r.CenterSharpe > 0 {
 		level = math.Min(1, r.CenterSharpe/MinMeaningfulSharpe)
-	} else {
-		level = 0
 	}
 	return math.Sqrt(r.PlateauRatio * level * r.PositiveSegRatio)
 }
