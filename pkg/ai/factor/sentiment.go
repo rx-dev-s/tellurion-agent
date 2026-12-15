@@ -98,25 +98,7 @@ func SentimentFactor(rows []HotSearchRow, refTime time.Time) map[string]float64 
 		// This is a soft half-life decay: at daysOld = 1/decayPerDay
 		// the weight is 1/2.
 		w := 1.0 / (1.0 + decayPerDay*daysOld)
-		var raw float64
-		hasSignal := false
-		switch {
-		case r.Rank > 0 && r.Rank <= 20:
-			// Top 20 hot search: rank 1 → +1, rank 20 → ~0.05.
-			raw = 1.0 - float64(r.Rank-1)/20.0
-			if raw < 0 {
-				raw = 0
-			}
-			hasSignal = true
-		case r.Title != "" || r.Keyword != "" || r.Sentiment != 0:
-			// News or out-of-top20 hot search with a body. Map
-			// sentiment in [-1, 1] to [0, 1]. Missing sentiment
-			// (Title/Keyword present, Sentiment==0) defaults to
-			// neutral 0.5 so a stock with buzz but no sentiment
-			// score still gets a moderate signal.
-			raw = (r.Sentiment + 1) / 2
-			hasSignal = true
-		}
+		raw, hasSignal := rawSentimentSignal(r)
 		if !hasSignal {
 			continue
 		}
@@ -152,6 +134,27 @@ func SentimentFactor(rows []HotSearchRow, refTime time.Time) map[string]float64 
 		out[sym] = v
 	}
 	return out
+}
+
+// rawSentimentSignal 由一行记录派生 [0, 1] 的原始信号；无信号时 ok=false。
+//
+// Top 20 hot search: rank 1 → +1, rank 20 → ~0.05.
+// News or out-of-top20 hot search with a body: map sentiment in [-1, 1] to
+// [0, 1]. Missing sentiment (Title/Keyword present, Sentiment==0) defaults to
+// neutral 0.5 so a stock with buzz but no sentiment score still gets a moderate
+// signal.
+func rawSentimentSignal(r HotSearchRow) (float64, bool) {
+	switch {
+	case r.Rank > 0 && r.Rank <= 20:
+		raw := 1.0 - float64(r.Rank-1)/20.0
+		if raw < 0 {
+			raw = 0
+		}
+		return raw, true
+	case r.Title != "" || r.Keyword != "" || r.Sentiment != 0:
+		return (r.Sentiment + 1) / 2, true
+	}
+	return 0, false
 }
 
 // TopBuzzSymbols returns the top-N symbols by SentimentFactor. Used
