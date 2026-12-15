@@ -280,7 +280,8 @@ completed-2026-11-13: `AGENT-PROBE-HEALTHZ` / `AGENT-README-DEPENDENCY-WORDING` 
 - **⑤ CI artifact 口径**：目录 `reports/s1/1a/<UTC>-<mode>`、CI 用 `reports/s1/1a/ci-<run_id>-<mode>`；artifact 名 `s1-1a-evidence-<mode>-<github.run_id>`，保留 30 天；CI 只跑 dry-run（无 DB / 无网络），live 轮次必须在隔离栈人工触发。**本批未接线**：推送令牌缺 `workflow` scope，`.github/workflows/ci.yml` 的改动会被远端拒绝，故只定口径未加 job；接线另立单（诚实性门与 artifact 内容已在 `docs/s1-evidence-pipeline.md` §4 写死）。
 - **⑥ 本轮实测（如实）**：
   - dry-run：`-rounds 100 -strategy tpe -dry-fail-every 10` → exit 0，90 成功 / 10 失败（注入的合成整轮失败，委员会按证据不齐拒绝），`not_s1_exit_evidence=true`；产物在 `reports/s1/1a/dry-run-2026-12-15/`。**这是合成自检，不是证据。**
-  - live：本沙箱 `127.0.0.1:8085/18085/8080/8090/5432` 全 closed、无 docker ⇒ 驱动探测失败，写 `status=blocked` + 三条缺失项，全部轮次进「未执行」表；产物在 `reports/s1/1a/live-blocked-2026-12-15/`。**真实 100 轮未执行**，未连共享 `tellurion-next` 凑证据。
+  - dry-run 复跑（2026-12-16，`-rounds 100 -strategy tpe`，不注入失败）→ exit 0，100 成功 / 0 失败 / 0 未执行，`not_s1_exit_evidence=true`；产物归档 QA 主机 `/home/ruoxi/qa-evidence/2026-12-16/04-agent-s1-dryrun/` 与 `04-agent-s1-dryrun.log`。**仍是合成自检，不是证据。**
+  - live：本沙箱 `127.0.0.1:8085/18085/8080/8090/5432` 全 closed、无 docker ⇒ 驱动探测失败，写 `status=blocked` + 三条缺失项，全部轮次进「未执行」表；产物在 `reports/s1/1a/live-blocked-2026-12-15/`。**真实 100 轮未执行**，未连共享 `tellurion-next` 凑证据（2026-12-16 工单口径：仅允许 dry-run，live 需隔离全栈 + 数据集 + 授权）。
 - **⑦ 未做 / 重开条件**：真实 10 轮预跑与 100 轮证据轮 = 隔离全栈可达后由人执行 `-mode live`（先 `-phase pre-run -rounds 10`，再 `-phase evidence -rounds 100`）；本条**不声称 S1 出口达成**，出口签收仍归主任 / core 台账。
 
 ### AGENT-S2-HYPOTHESIS-SOURCE-ADR · S2 来源 ADR 草案 [P2] 🔶 草案已起草（proposal，未裁决）
