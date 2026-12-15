@@ -292,7 +292,7 @@ completed-2026-11-13: `AGENT-PROBE-HEALTHZ` / `AGENT-README-DEPENDENCY-WORDING` 
 - **③ 边界**：未改 contracts/core；未改 `ai.*` DDL 与 `docs/db-schema.md`；未改 `api-schema`；未改 S1 1a 证据 schema v1。
 - **④ 重开条件**：`CORE-S1-EXIT-EVIDENCE` 达成且主任启动 S2 → 另立施工单，同条 ADR 由「提议」转「已裁决」并按真实 S1 数据复核词表。
 
-**其余无未做 / 挂起 / 外部依赖项**（截至 2026-12-01；档 2 `AGENT-S2-HYPOTHESIS-SOURCE` ⏸ 维持挂起（2026-11-13 已裁决，等 S1 出口），`AGENT-COPILOT-WORKING-DIR` ⛔ 维持）。已收口单的正文、验收与施工记录全部在归档文件里；新增工作一律另立单，不得以「补充说明」形式挂在本节。
+**其余无未做 / 挂起 / 外部依赖项**（截至 2026-12-01；档 2 `AGENT-S2-HYPOTHESIS-SOURCE` ⏸ 维持挂起（2026-11-13 已裁决，等 S1 出口）；`AGENT-COPILOT-WORKING-DIR` 已于 2026-12-12 ✅ 收口〔形态 B，见本节该条〕，不再是挂起项）。已收口单的正文、验收与施工记录全部在归档文件里；新增工作一律另立单，不得以「补充说明」形式挂在本节。
 
 
 
