@@ -1,0 +1,641 @@
+{
+  "provenance": {
+    "source": "tellurion (core) cmd/analysis: GET /api/expression/catalog + POST /api/expression/validate",
+    "capture": "core 真实 handler（httptest 进程内，availability probe 未装 ⇒ unknown）",
+    "registry_version": "expr-registry-v1",
+    "registry_hash": "a959bfbfe5a7d844b2cf85d5a56ef74b5002661deeaf0f83c790c8c50c032897",
+    "operator_set_digest": "b47e78cd38848a5835d39649227d5438b167fa718992d6e78979dcb48f508171"
+  },
+  "operators": [
+    {
+      "name": "*",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "*",
+        "signature": "* : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "+",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "+",
+        "signature": "+ : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "-",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "-",
+        "signature": "- : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "/",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "/",
+        "signature": "/ : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "\u003c",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "\u003c",
+        "signature": "\u003c : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "\u003c=",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "\u003c=",
+        "signature": "\u003c= : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "==",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "==",
+        "signature": "== : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "\u003e",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "\u003e",
+        "signature": "\u003e : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "\u003e=",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "\u003e=",
+        "signature": "\u003e= : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "AND",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "AND",
+        "signature": "AND : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "NOT",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "NOT",
+        "signature": "NOT : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "OR",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "OR",
+        "signature": "OR : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "^",
+      "category": "binary",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "^",
+        "signature": "^ : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "abs",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "abs",
+        "signature": "abs : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "cs_neutralize",
+      "category": "cs",
+      "arity": 2,
+      "scalar_params": [],
+      "spec": {
+        "name": "cs_neutralize",
+        "signature": "cs_neutralize : Series × Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "cs_percentile",
+      "category": "cs",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "cs_percentile",
+        "signature": "cs_percentile : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "cs_rank",
+      "category": "cs",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "cs_rank",
+        "signature": "cs_rank : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "cs_zscore",
+      "category": "cs",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "cs_zscore",
+        "signature": "cs_zscore : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "exp",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "exp",
+        "signature": "exp : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "log",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "log",
+        "signature": "log : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "neg",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "neg",
+        "signature": "neg : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "sign",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "sign",
+        "signature": "sign : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "sqrt",
+      "category": "unary",
+      "arity": 1,
+      "scalar_params": [],
+      "spec": {
+        "name": "sqrt",
+        "signature": "sqrt : Series → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_corr",
+      "category": "ts",
+      "arity": 3,
+      "scalar_params": [
+        2
+      ],
+      "spec": {
+        "name": "ts_corr",
+        "signature": "ts_corr : Series × Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_delay",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_delay",
+        "signature": "ts_delay : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_delta",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_delta",
+        "signature": "ts_delta : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_ewma",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_ewma",
+        "signature": "ts_ewma : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": true,
+        "warmup": 0,
+        "init": "x[0]",
+        "nan_policy": "unknown→NaN"
+      }
+    },
+    {
+      "name": "ts_kalman",
+      "category": "ts",
+      "arity": 3,
+      "scalar_params": [
+        1,
+        2
+      ],
+      "spec": {
+        "name": "ts_kalman",
+        "signature": "ts_kalman : Series × Scalar × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": true,
+        "warmup": 0,
+        "init": "p0=r",
+        "nan_policy": "unknown→NaN"
+      }
+    },
+    {
+      "name": "ts_max",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_max",
+        "signature": "ts_max : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_mean",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_mean",
+        "signature": "ts_mean : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_min",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_min",
+        "signature": "ts_min : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_pct_change",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_pct_change",
+        "signature": "ts_pct_change : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_rank",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_rank",
+        "signature": "ts_rank : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_rma",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_rma",
+        "signature": "ts_rma : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": true,
+        "warmup": 0,
+        "init": "sma(first,N)",
+        "nan_policy": "unknown→NaN"
+      }
+    },
+    {
+      "name": "ts_std",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_std",
+        "signature": "ts_std : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    },
+    {
+      "name": "ts_sum",
+      "category": "ts",
+      "arity": 2,
+      "scalar_params": [
+        1
+      ],
+      "spec": {
+        "name": "ts_sum",
+        "signature": "ts_sum : Series × Scalar → Series",
+        "lookback": 0,
+        "causal": true,
+        "state": false,
+        "warmup": 0,
+        "init": "none",
+        "nan_policy": "propagate"
+      }
+    }
+  ],
+  "gate_probes": [
+    {
+      "expression": "cs_rank(ts_pct_change(close, 20)) \u003e 0.8",
+      "valid": true
+    },
+    {
+      "expression": "abs(cs_rank(ts_pct_change(close, 20)) \u003e 0.8)",
+      "valid": true
+    },
+    {
+      "expression": "log(cs_rank(ts_pct_change(close, 20)) \u003e 0.8)",
+      "valid": true
+    },
+    {
+      "expression": "sqrt(cs_rank(ts_pct_change(close, 20)) \u003e 0.8)",
+      "valid": true
+    },
+    {
+      "expression": "sign(cs_rank(ts_pct_change(close, 20)) \u003e 0.8)",
+      "valid": true
+    },
+    {
+      "expression": "CROSS(MA(close, 5), MA(close, 20))",
+      "valid": false,
+      "stage": "gate"
+    }
+  ]
+}
