@@ -1,8 +1,7 @@
 # V2.0 · E-V39-3 沙箱能力声明（agent 消费腿）
 
 - 会话/任务：`AGENT-V2-W5-MCP-SANDBOX-NETWORK-DECLARATION` agent 腿（2026-12-15）
-- 归属：`tellurion-kit`（声明本体，v0.8.0 已发版）+ `tellurion`（core `pkg/sandbox` 读写/进程限制，本轮未核）
-  + 本仓（消费侧装配断言）。本文件**只登记 agent 腿**，不主张 kit/core 的判据。
+- 归属：`tellurion-kit`（声明本体，v0.8.0 已发版，声明为唯一真相）+ 本仓（消费侧装配断言）；core 腿 N/A：对象已退役（core PR #20）。本文件**只登记 agent 腿**，不主张 kit/core 的判据。
 
 ## [T] 单测证据
 
