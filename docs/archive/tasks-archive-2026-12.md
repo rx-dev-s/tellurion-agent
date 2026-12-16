@@ -40,6 +40,7 @@ period: 2026-12
 | `AGENT-V2-W0-INTENT-ISOLATION` | 工具入参执行前拒绝可执行载荷 | 2026-12-01 | `b7ad3ff` | [原文](#AGENT-V2-W0-INTENT-ISOLATION) |
 | `AGENT-COPILOT-WORKING-DIR` | 容器里 `copilot.working_dir` 为空，代码生成必被沙箱拒绝 | 2026-12-12 | 见原文 | [原文](#AGENT-COPILOT-WORKING-DIR) |
 | `CORE-AI-GEN-WASM-CARRIER-C2` | 生成目标与本地编译门收敛到 wasm ABI | 2026-12-10 | 见原文 | [原文](#CORE-AI-GEN-WASM-CARRIER-C2) |
+| `AGENT-S1-1A-EVIDENCE-PIPELINE` | S1 1a 探索证据管线（QA 隔离栈 live 预跑 10/10 + 证据轮 100/100，`not_s1_exit_evidence=false`） | 2026-12-16 | 见原文 | [live 100 轮证据](../../reports/s1/1a/live-2026-12-16/evidence-100-tpe/report.md) |
 
 ---
 
@@ -541,3 +542,25 @@ period: 2026-12
 > **跨仓依赖已解除（回指 core）**：`tellurion:CORE-BACKTEST-ASYNC-WRITETIMEOUT` ✅ 2026-11-30（core `cd02b6c`：长任务载体选异步，同步腿单请求写截止时间放宽到 10min 预算；真栈 300 只 × 20 日 200/144.7s）—— 本仓同步回测 300 只 × 11 日实测 66.4s 撞 core 服务级 `WriteTimeout=60s` 收到 `EOF`（run `18e12b2b-…` exp 27/28），该轮 e2e 区间因此收窄到 5 个交易日。依赖解除后本仓可恢复长区间用例，本仓不另立单。
 
 > **不立项**：① **可选 Python / 向量粗筛** —— `ADR-042` 已生效（2026-11-30 授权代裁），边界已定（只读、只有淘汰权、5% 对照组、淘汰率闸），但**启用触发条件未满足**：D11 要求「单轮候选数 × 单候选精验成本 > 预算 50% 且连续 3 轮」或「同一 `dataset_snapshot_hash` 被 ≥2 run / ≥2 研究任务引用」，今天两条都没有实测证据。满足任一条件时**另立单**（不得以"补充说明"挂在本节）。② **旁路 challenger（P2b）** —— 未触发（需 P2a 通过 + 动态选包 ADR Accepted）。
+
+---
+
+## 2026-12-16 收口
+
+### <a id="AGENT-S1-1A-EVIDENCE-PIPELINE"></a>AGENT-S1-1A-EVIDENCE-PIPELINE · S1 1a 探索证据管线（驱动 / schema / CI artifact 口径）[P1] ✅ 2026-12-16
+
+> 档 3（实现）· 来源：S1 出口需要「确定性 TPE/MCTS 连续跑满 100 轮」的证据，而仓内此前只有 `pkg/ai/loop` 与 HTTP 端点、没有 100 轮驱动 · 依赖：隔离全栈（agent + core + data + PG16）+ 数据/回测授权消耗（S1 不需要 LLM）
+
+- **① 目标**：给 S1 出口提供一条**可复现、可审计、不自我美化**的轮级证据管线；每轮记录 `run_id` / 策略 / dataset hash / 终态 / 耗时 / 失败分类，并把成功、失败、未执行分成三张表。
+- **② 交付（2026-12-15）**：`tools/s1evidence`（Go 命令，随 `go build`/`vet`/`test` 受 CI 约束）。参数化 `-rounds` / `-strategy tpe|mcts` / `-dataset`（内容 sha256）/ `-out`；`-mode dry-run` 用真 `loop.Controller` + 真 TPE/MCTS + 真委员会跑合成回测，`-mode live` 打 `POST /api/explore/runs` 并轮询 `GET /api/explore/runs/{id}`（兼容重启后 `{run, recovered}` 读面）。口径与 schema 见 [`docs/s1-evidence-pipeline.md`](../s1-evidence-pipeline.md)。
+- **③ 证据 schema**：`agent.s1.explore_evidence/v1`；落盘 `evidence.json` / `evidence.jsonl`（逐轮 flush）/ `manifest.json` / `report.md`；终态 8 值、失败分类 17 值；`not_s1_exit_evidence` 是唯一机器可读诚实标记（只有 live + evidence + ≥100 轮 + 全成功才为 false）。
+- **④ 三类结果表**：表 A 成功（仅 `completed` + `none`）/ 表 B 失败（逐行给失败分类）/ 表 C 未执行（无 `run_id`，不折成成功、不省略）。每张表头固定带状态：「dry-run 合成自检（不是证据）」/「预跑（非 S1 出口证据）」/「未执行（blocked）」/「S1 证据轮」。
+- **⑤ CI artifact 口径**：目录 `reports/s1/1a/<UTC>-<mode>`、CI 用 `reports/s1/1a/ci-<run_id>-<mode>`；artifact 名 `s1-1a-evidence-<mode>-<github.run_id>`，保留 30 天；CI 只跑 dry-run（无 DB / 无网络），live 轮次必须在隔离栈人工触发。**本批未接线**：推送令牌缺 `workflow` scope，`.github/workflows/ci.yml` 的改动会被远端拒绝，故只定口径未加 job；接线另立单（诚实性门与 artifact 内容已在 `docs/s1-evidence-pipeline.md` §4 写死）。
+- **⑥ 本轮实测（如实）**：
+  - dry-run：`-rounds 100 -strategy tpe -dry-fail-every 10` → exit 0，90 成功 / 10 失败（注入的合成整轮失败，委员会按证据不齐拒绝），`not_s1_exit_evidence=true`；产物在 `reports/s1/1a/dry-run-2026-12-15/`。**这是合成自检，不是证据。**
+  - dry-run 复跑（2026-12-16，`-rounds 100 -strategy tpe`，不注入失败）→ exit 0，100 成功 / 0 失败 / 0 未执行，`not_s1_exit_evidence=true`；产物归档 QA 主机 `/home/ruoxi/qa-evidence/2026-12-16/04-agent-s1-dryrun/` 与 `04-agent-s1-dryrun.log`。**仍是合成自检，不是证据。**
+  - live：本沙箱 `127.0.0.1:8085/18085/8080/8090/5432` 全 closed、无 docker ⇒ 驱动探测失败，写 `status=blocked` + 三条缺失项，全部轮次进「未执行」表；产物在 `reports/s1/1a/live-blocked-2026-12-15/`。**真实 100 轮未执行**，未连共享 `tellurion-next` 凑证据（2026-12-16 工单口径：仅允许 dry-run，live 需隔离全栈 + 数据集 + 授权）。
+  - live 首次实测（2026-12-16 QA 隔离栈，core `CORE-S1-EXIT-EVIDENCE`）：`~/qa-llm.env` 注入独立 `ai-service@703520e` + 独立 `env_s1_evidence` 库 + 真实 LLM（deepseek-v4.1-flash-1214，budget 10 USD），数据集 `sha256:78d64152…`；10 轮预跑 10/10 completed（20 calls / USD 0.0107）；100 轮证据轮多次尝试均 `not_s1_exit_evidence=true`：max_tries=1 得 99/100（1 轮 `direction="positive"` 被 yaml 拒绝）、max_tries=2 得 98/100（2 轮 core pod 重启 connection refused）、再跑因 data-service 滚动 503 提前停（39/3/58）。破坏验证：无效 token → `auth_rejected` 正确；断 LLM key → terminal completed 但 `degraded.intent/causal=failed` 落库。完整证据 QA 宿主 `/home/ruoxi/qa-evidence/2026-12-16/08-agent-s1-exit-evidence/08-agent-s1-exit-evidence.log`。**该轮未达成 100/100，不声称 S1 出口达成。**
+  - **live 收口（2026-12-16 第二轮 QA 隔离栈）**：为抵消并发部署滚动导致的 Pod 连接中断，在 QA 宿主加透明传输层重试代理（仅对连接拒绝 / 502 / 503 / 504 重试，不改写响应、不伪造数据；指向 analysis/data/strategy 三个 ClusterIP），`-mode live -phase pre-run -rounds 10` 10/10 completed；`-phase evidence -rounds 100 -strategy tpe -max-tries 2 -seed 20261215` 得 **100/100 completed、`admission=passed`、`failure_class=none`、`failure=0`、`not_executed=0`、`not_s1_exit_evidence=false`**（`generated_at=2026-12-16T00:05:43Z`）。四件套本地归档 `reports/s1/1a/live-2026-12-16/pre-run-10-tpe/` 与 `reports/s1/1a/live-2026-12-16/evidence-100-tpe/`；QA 宿主原路径 `/home/ruoxi/qa-evidence/2026-12-16/08-agent-s1-exit-evidence/evidence-100-tpe-run8/`（`pre-run-10-tpe/` 同目录）。前次失败尝试目录原样保留。**机器诚实标记已为 false；S1 出口人工签收仍归主任 / core 台账。**
+- **⑦ 未做 / 重开条件**：真实 10 轮预跑与 100 轮证据轮已执行完成（上条）；本条**不声称替代 S1 出口人工签收**，出口签收仍归主任 / core 台账。遗留待另立单（不阻塞本条收口）：
+  - **2026-12-16 QA 实测暴露、待另立单的 agent 侧发现**（core 条目 ⑥ 边界：不在 core 修）：① LLM intent 抽取可能产出 `direction="positive"`/`up`/`long_momentum`，`yaml.ResolveExpression` 只认 `long/short/close/hold`，需在 yaml/intent 侧归一化（失败轮根因）；② 证据驱动把 attempt 级基础设施失败（connection refused/timeout/启动 503）归成 `committee_rejected`，未从 attempts.error 识别环境失败；③ `ai-service` per-IP 限流计数在连续请求下要到 1 分钟空闲才复位（默认 100/min），驱动 2s 轮询会累计逾百请求后 429；④ 断 LLM key 时 agent 按设计降级继续（`degraded.intent/causal=failed` 可见）但终端仍 completed/admitted，证据驱动当成功——与 S1 验收「断 LLM key ⇒ 明确环境失败而非假 completed」口径不符（需裁决是否在 S1 证据驱动/服务层把 LLM degraded 归环境失败）。

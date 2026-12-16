@@ -1,0 +1,40 @@
+{
+  "schema": "agent.s1.explore_evidence/v1",
+  "generated_at": "2026-12-15T22:35:59.274666993Z",
+  "status": "pre_run",
+  "not_s1_exit_evidence": true,
+  "evidence_statement": "预跑：10 轮真实链路预跑，不是 S1 出口证据（S1 出口要求连续 100 轮成功）",
+  "params": {
+    "rounds": 10,
+    "strategy": "tpe",
+    "mode": "live",
+    "phase": "pre-run",
+    "seed": 20261215,
+    "max_tries": 1,
+    "description": "S1 1a 确定性探索证据：低波动动量方向",
+    "base_url": "http://127.0.0.1:18086",
+    "start_date": "2025-01-01",
+    "end_date": "2025-12-31",
+    "stock_pool": [
+      "000001.SZ",
+      "000002.SZ",
+      "000006.SZ",
+      "000007.SZ",
+      "000008.SZ",
+      "000009.SZ",
+      "000010.SZ",
+      "000011.SZ"
+    ],
+    "dataset": {
+      "dataset_ref": "dataset-qa-2025-8sym.json",
+      "dataset_sha256": "sha256:78d6415213437b3b83a097d6915fbc5fe1af5807753e08ea21d3e40f35519616",
+      "dataset_bytes": 608
+    }
+  },
+  "counts": {
+    "total": 10,
+    "success": 10,
+    "failure": 0,
+    "not_executed": 0
+  }
+}

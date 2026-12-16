@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-12-15
-verified-by: 2026-12-15 `AGENT-S1-1A-EVIDENCE-PIPELINE`（驱动与证据 schema 落地；dry-run 自检通过、live 腿在本沙箱 blocked，真实 100 轮未执行 —— 见 `reports/s1/1a/`）
+last-verified: 2026-12-16
+verified-by: 2026-12-16 `AGENT-S1-1A-EVIDENCE-PIPELINE` 收口（QA 隔离全栈 `-mode live`：预跑 10 轮 10/10、证据轮 100 轮 100/100、`not_s1_exit_evidence=false`，产物 `reports/s1/1a/live-2026-12-16/`；此前 2026-12-15 驱动与 schema 落地，dry-run 自检通过）
 ---
 
 # S1 1a · 探索证据管线（驱动 / schema / CI artifact 口径）
@@ -123,3 +123,9 @@ go run ./tools/s1evidence -mode live -phase pre-run -rounds 10 -strategy mcts \
 - 不在共享 `tellurion-next` 上跑「真实 100 轮」凑证据；连不上隔离栈或没有数据集清单就写 blocked。
 - 不用 dry-run / 预跑的计数冒充 S1 出口；`-phase evidence` 且 `rounds<100` 直接拒绝。
 - 不发明终态或失败分类：读面给不出终态就记 `unknown` + `admission_not_convened`，不猜。
+
+## 6. live 证据轮结果（2026-12-16，QA 隔离栈）
+
+- **预跑**：`-mode live -phase pre-run -rounds 10 -strategy tpe` → 10/10 `completed`，`not_s1_exit_evidence=true`（预跑非出口证据）；产物 `reports/s1/1a/live-2026-12-16/pre-run-10-tpe/`。
+- **证据轮**：`-mode live -phase evidence -rounds 100 -strategy tpe -max-tries 2 -seed 20261215` → `counts={total:100,success:100,failure:0,not_executed:0}`、逐轮 `terminal_state=completed` / `admission=passed` / `failure_class=none`、`not_s1_exit_evidence=false`；四件套在 `reports/s1/1a/live-2026-12-16/evidence-100-tpe/`（QA 宿主原目录 `/home/ruoxi/qa-evidence/2026-12-16/08-agent-s1-exit-evidence/evidence-100-tpe-run8/`）。
+- **口径边界**：机器标记 false 只表示「live + evidence + ≥100 轮 + 全成功」这一事实成立，**不替代 S1 出口人工签收**（签收归主任 / core 台账）；前次失败尝试与 4 项待另立单的 agent 侧发现保留在 `docs/archive/tasks-archive-2026-12.md` 的本条条目。
