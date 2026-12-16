@@ -61,6 +61,28 @@ type startResponse struct {
 	Proposer string `json:"proposer"`
 }
 
+// liveDegradation 是 agent 侧 params.degraded 的子集：只关心 LLM 依赖环节
+// （intent / causal）的状态与原因。形状见 pkg/aistore.Degradation。
+type liveDegradation map[string]struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// liveAttemptView 是实时读面 attempts[] 里本驱动关心的字段。
+type liveAttemptView struct {
+	Degraded liveDegradation `json:"degraded"`
+}
+
+// liveRecoveredResult 对应重启后回读的 run.result（loop.RunResult 的 JSON）。
+// RunResult.Tries[].Result 是 *pipeline.Result，降级状态在其 degraded 字段。
+type liveRecoveredResult struct {
+	Tries []struct {
+		Result *struct {
+			Degraded liveDegradation `json:"degraded"`
+		} `json:"result"`
+	} `json:"tries"`
+}
+
 // runLive 先探测可达性，再逐轮开跑；返回 blocked 缺失项（非空即整份 blocked）。
 func runLive(ctx context.Context, o options, ds datasetID, w *evidenceWriter) ([]string, error) {
 	d := &liveDriver{
@@ -244,6 +266,19 @@ func (d *liveDriver) runRound(ctx context.Context, round int) roundRecord {
 		if !running {
 			rec.Terminal, rec.FailureClass = failureForTerminal(terminal, admission, errMsg)
 			rec.Error = errMsg
+			// 环境失败优先于「completed」：agent 的降级设计（模型挂了按规则继续）
+			// 会让断凭证的一轮仍以 completed/admitted 收尾。环境不成立的一轮不能
+			// 计入 S1 证据，必须显式记成 environment_failed。
+			//
+			// 只在原本会被判成功的轮次上改判：已经是模型/业务失败的轮次保留原
+			// 分类，不拿环境失败去盖住委员会拒绝 / 链路失败。
+			if rec.Terminal == termCompleted && rec.FailureClass == failNone {
+				if reason := llmCredentialFailure(&parsed); reason != "" {
+					rec.Terminal = termFailed
+					rec.FailureClass = failEnvironment
+					rec.Error = "环境失败：" + reason
+				}
+			}
 			rec.DurationMS = time.Since(start).Milliseconds()
 			return rec
 		}
@@ -394,6 +429,76 @@ func failureForTerminal(terminal, admission, errMsg string) (string, string) {
 	default:
 		return termUnknown, failAdmissionNotConvened
 	}
+}
+
+// llmCredentialFailure 从状态快照的降级记录里识别「LLM 凭证缺失 / 鉴权失败」。
+//
+// 只看 LLM 依赖环节（intent / causal）：code_artifact 默认关闭是设计行为，
+// 不能当成环境失败；模型返回了但内容不可用（解析失败等）属于模型失败，
+// 维持既有 completed 口径（见 TestLiveModelDegradationStaysCompleted）。
+func llmCredentialFailure(st *liveStatus) string {
+	for _, d := range statusDegradations(st) {
+		for _, key := range []string{"intent", "causal"} {
+			step, ok := d[key]
+			if !ok {
+				continue
+			}
+			if reason, ok := credentialFailureReason(step.State, step.Reason); ok {
+				return fmt.Sprintf("%s 环节 %s：%s", key, step.State, reason)
+			}
+		}
+	}
+	return ""
+}
+
+// statusDegradations 收集两种读面的降级记录：
+//   - 实时：attempts[] 每项的 degraded；
+//   - 重启回读：run.result.tries[].result.degraded。
+func statusDegradations(st *liveStatus) []liveDegradation {
+	var out []liveDegradation
+	for _, raw := range st.Attempts {
+		var a liveAttemptView
+		if json.Unmarshal(raw, &a) == nil && len(a.Degraded) > 0 {
+			out = append(out, a.Degraded)
+		}
+	}
+	if st.Run != nil && len(st.Run.Result) > 0 {
+		var rr liveRecoveredResult
+		if json.Unmarshal(st.Run.Result, &rr) == nil {
+			for _, t := range rr.Tries {
+				if t.Result != nil && len(t.Result.Degraded) > 0 {
+					out = append(out, t.Result.Degraded)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// credentialFailureReason 判断一个降级步骤是否由凭证/鉴权环境问题造成。
+//
+// 两条来源：
+//   - disabled：装配时就没配 key（intent「AI 客户端未配置」/ causal「叙述者未配置」）；
+//   - failed：LLM 调用返回 401/403/402（key 无效、无权限、配额/余额不足）。
+//
+// 402 也算环境：S1 出口把「LLM 配额」列为前置条件，配额耗尽不是模型能力问题。
+func credentialFailureReason(state, reason string) (string, bool) {
+	r := strings.ToLower(reason)
+	switch state {
+	case "disabled":
+		if strings.Contains(reason, "未配置") || strings.Contains(reason, "未启用") ||
+			strings.Contains(r, "not configured") || strings.Contains(r, "no key") {
+			return reason, true
+		}
+	case "failed":
+		for _, marker := range []string{"401", "402", "403", "unauthorized", "forbidden",
+			"authentication", "invalid api key", "invalid_api_key", "not configured"} {
+			if strings.Contains(r, marker) {
+				return reason, true
+			}
+		}
+	}
+	return "", false
 }
 
 func isCommitteeMessage(msg string) bool {

@@ -1,7 +1,7 @@
 ---
 status: active
 last-verified: 2026-12-16
-verified-by: 2026-12-16 `AGENT-S1-1A-EVIDENCE-PIPELINE` 收口（QA 隔离全栈 `-mode live`：预跑 10 轮 10/10、证据轮 100 轮 100/100、`not_s1_exit_evidence=false`，产物 `reports/s1/1a/live-2026-12-16/`；此前 2026-12-15 驱动与 schema 落地，dry-run 自检通过）
+verified-by: 2026-12-16 `AGENT-S1-EXIT-LLM-ENV-FAILURE` 破坏验证腿收口（断 LLM key / key 无效时该轮判 `environment_failed`，产物不再把降级后的 `completed` 计成功；httptest 覆盖无 key / 401 / 403 / 重启回读，模型内容失败维持既有 completed）。此前：2026-12-16 `AGENT-S1-1A-EVIDENCE-PIPELINE` 收口（QA 隔离全栈 `-mode live`：预跑 10 轮 10/10、证据轮 100 轮 100/100、`not_s1_exit_evidence=false`，产物 `reports/s1/1a/live-2026-12-16/`；此前 2026-12-15 驱动与 schema 落地，dry-run 自检通过）
 ---
 
 # S1 1a · 探索证据管线（驱动 / schema / CI artifact 口径）
@@ -88,7 +88,15 @@ go run ./tools/s1evidence -mode live -phase pre-run -rounds 10 -strategy mcts \
 | `run_failed` | run 台账终态 `failed` 且不是委员会拒绝 |
 | `cancelled` / `interrupted` | 被叫停 / 进程重启收尸 |
 | `admission_not_convened` | 读不到准入结论（未开会）—— 不是通过 |
+| `environment_failed` | **环境失败**：LLM 凭证缺失 / 鉴权失败（无 key、401/403/402 配额）。即使 agent 终端报 `completed` 也不计成功 |
 | `driver_error` / `unclassified` | 驱动自身错误 / 状态无法归类 |
+
+**环境失败 vs 模型/业务失败**：`environment_failed` 是唯一由「环境不成立」派生的分类；
+`run_failed` / `committee_rejected` / `start_rejected` 等仍表示模型或业务结论。
+判定只读 agent 读面的 `attempts[].degraded`（重启回读为 `run.result.tries[].result.degraded`）
+的 `intent` / `causal` 两环节：`disabled`（未配 key）或 `failed` 且原因含 401/402/403 /
+unauthorized / not configured。`code_artifact` 默认关闭是设计行为，不参与判定；
+模型返回了但内容不可解析仍按既有 `completed` 口径（不扩大环境失败面）。
 
 ## 3. 三类结果表（报告表头必须带状态）
 
@@ -123,9 +131,19 @@ go run ./tools/s1evidence -mode live -phase pre-run -rounds 10 -strategy mcts \
 - 不在共享 `tellurion-next` 上跑「真实 100 轮」凑证据；连不上隔离栈或没有数据集清单就写 blocked。
 - 不用 dry-run / 预跑的计数冒充 S1 出口；`-phase evidence` 且 `rounds<100` 直接拒绝。
 - 不发明终态或失败分类：读面给不出终态就记 `unknown` + `admission_not_convened`，不猜。
+- 不把「LLM 降级后仍然 completed」当成功（S1 破坏验证腿）：凭证缺失 / 鉴权失败的一轮记
+  `environment_failed`；不改 agent 侧「模型挂了按规则继续」的设计，也不改重试策略。
 
 ## 6. live 证据轮结果（2026-12-16，QA 隔离栈）
 
 - **预跑**：`-mode live -phase pre-run -rounds 10 -strategy tpe` → 10/10 `completed`，`not_s1_exit_evidence=true`（预跑非出口证据）；产物 `reports/s1/1a/live-2026-12-16/pre-run-10-tpe/`。
 - **证据轮**：`-mode live -phase evidence -rounds 100 -strategy tpe -max-tries 2 -seed 20261215` → `counts={total:100,success:100,failure:0,not_executed:0}`、逐轮 `terminal_state=completed` / `admission=passed` / `failure_class=none`、`not_s1_exit_evidence=false`；四件套在 `reports/s1/1a/live-2026-12-16/evidence-100-tpe/`（QA 宿主原目录 `/home/ruoxi/qa-evidence/2026-12-16/08-agent-s1-exit-evidence/evidence-100-tpe-run8/`）。
 - **口径边界**：机器标记 false 只表示「live + evidence + ≥100 轮 + 全成功」这一事实成立，**不替代 S1 出口人工签收**（签收归主任 / core 台账）；前次失败尝试与 4 项待另立单的 agent 侧发现保留在 `docs/archive/tasks-archive-2026-12.md` 的本条条目。
+
+### 6.1 破坏验证：断 LLM 凭证 ⇒ 环境失败（2026-12-16）
+
+- **判据**：`go test ./tools/s1evidence -run 'TestLiveLLMCredentialFailureIsEnvironmentFailure|TestLiveModelDegradationStaysCompleted|TestLiveRecoveredLLMCredentialFailureIsEnvironmentFailure' -count=1 -v`。
+- **覆盖**：无 key（`degraded.intent.state=disabled`）、key 无效 401 / 403（`state=failed`）、重启回读（`run.result.tries[].result.degraded`）；均断言 `terminal_state=failed` + `failure_class=environment_failed`、`synthetic=false`、`success=0`、退出码 3。
+- **反向控制**：模型返回了但内容不可解析（非凭证问题）仍 `completed` + `none`，证明未改成功路径行为、未改重试策略。
+- **前后实测**：实现前 4 条凭证用例全红（退出码 0、被记成成功）；实现后复绿。
+- **未验证项**：真实隔离全栈（agent + core + data + PG16）本轮未复跑；本节的「断 key」证据来自 httptest 构造，不声称已在真实环境取证。
