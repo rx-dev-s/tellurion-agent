@@ -26,7 +26,8 @@ func TestVocabulariesClosed(t *testing.T) {
 	classes := []string{failNone, failNotExecuted, failStartRejected, failAuthRejected,
 		failAuthUnavailable, failServiceUnavailable, failRateLimited, failUpstreamError,
 		failTransport, failTimeout, failCommitteeRejected, failRunFailed, failCancelled,
-		failInterrupted, failAdmissionNotConvened, failDriverError, failUnclassified}
+		failInterrupted, failAdmissionNotConvened, failDriverError, failUnclassified,
+		failEnvironment}
 	for _, c := range classes {
 		if !failureClasses[c] || c == "" {
 			t.Errorf("失败分类 %q 不在词表里", c)
@@ -585,6 +586,157 @@ func TestLiveTimeoutRequestsStop(t *testing.T) {
 	}
 	if atomic.LoadInt32(&stopped) != 1 {
 		t.Fatal("超时后必须请求 stop")
+	}
+}
+
+// TestLiveLLMCredentialFailureIsEnvironmentFailure 是 S1 出口破坏验证腿的判据：
+// 断掉 LLM 凭证（无 key / key 无效）时，那一轮必须记成「环境失败」，
+// 不能因为 agent 的降级设计（模型挂了按规则继续）把终端 completed 当成功。
+func TestLiveLLMCredentialFailureIsEnvironmentFailure(t *testing.T) {
+	cases := []struct {
+		name   string
+		state  string
+		reason string
+		want   string
+	}{
+		{"无 key", "disabled", "AI 客户端未配置（无 key 或未指定模型）", "未配置"},
+		{"key 无效 401", "failed", "AI API returned status 401", "401"},
+		{"key 无效 403", "failed", "AI API returned status 403", "403"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/healthz":
+					w.WriteHeader(http.StatusOK)
+				case r.Method == http.MethodPost:
+					_, _ = w.Write([]byte(`{"run_id":"run-env"}`))
+				case r.Method == http.MethodGet:
+					_, _ = w.Write([]byte(`{"run_id":"run-env","running":false,"stopped":"exhausted",` +
+						`"attempts":[{"seq":0,"ok":true,"degraded":{"intent":{"state":"` + tc.state +
+						`","reason":"` + tc.reason + `"}}}],` +
+						`"admission":{"state":"passed"},"seed":1,"proposer":"tpe"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			ds := filepath.Join(dir, "dataset.json")
+			if err := os.WriteFile(ds, []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "out")
+			code := runCLI([]string{
+				"-mode", modeLive, "-phase", phasePreRun, "-rounds", "1",
+				"-base-url", srv.URL, "-dataset", ds, "-out", out,
+				"-poll-interval", "1ms", "-round-timeout", "2s",
+			}, &bytes.Buffer{}, &bytes.Buffer{})
+			if code != exitPartial {
+				t.Fatalf("环境失败应 exit 3，实际 %d", code)
+			}
+			ev := readEvidence(t, out)
+			if ev.Counts.Success != 0 || ev.Counts.Failure != 1 {
+				t.Fatalf("凭证失败不得计入成功: %+v", ev.Counts)
+			}
+			if !ev.NotS1ExitEvidence {
+				t.Fatal("存在环境失败的产物不得声称是 S1 出口证据")
+			}
+			r := ev.Rounds[0]
+			if r.Terminal == termCompleted || r.FailureClass == failNone {
+				t.Fatalf("断凭证后仍被记成成功: %+v", r)
+			}
+			if r.Terminal != termFailed || r.FailureClass != failEnvironment {
+				t.Fatalf("应记终端 failed + environment_failed: %+v", r)
+			}
+			if r.Synthetic {
+				t.Fatalf("真实环境失败不得标 synthetic: %+v", r)
+			}
+			if !strings.Contains(r.Error, "环境失败") || !strings.Contains(r.Error, tc.want) {
+				t.Fatalf("失败原因必须点名环境与凭证问题: %q", r.Error)
+			}
+		})
+	}
+}
+
+// TestLiveModelDegradationStaysCompleted 守住「不得改成功路径行为」：
+// 模型返回了但内容不可用（非凭证问题）仍按既有降级口径继续，不改判环境失败。
+func TestLiveModelDegradationStaysCompleted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/healthz":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"run_id":"run-model"}`))
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"run_id":"run-model","running":false,"stopped":"exhausted",` +
+				`"attempts":[{"seq":0,"ok":true,"degraded":{"intent":{"state":"failed",` +
+				`"reason":"failed to parse LLM response: unexpected end of JSON input"}}}],` +
+				`"admission":{"state":"passed"},"seed":1,"proposer":"tpe"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	ds := filepath.Join(dir, "dataset.json")
+	if err := os.WriteFile(ds, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out")
+	code := runCLI([]string{
+		"-mode", modeLive, "-phase", phasePreRun, "-rounds", "1",
+		"-base-url", srv.URL, "-dataset", ds, "-out", out,
+		"-poll-interval", "1ms", "-round-timeout", "2s",
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	if code != exitOK {
+		t.Fatalf("模型内容失败不是环境失败，应维持 exit 0，实际 %d", code)
+	}
+	r := readEvidence(t, out).Rounds[0]
+	if r.Terminal != termCompleted || r.FailureClass != failNone {
+		t.Fatalf("模型内容失败按既有口径仍为 completed/none: %+v", r)
+	}
+}
+
+// TestLiveRecoveredLLMCredentialFailureIsEnvironmentFailure 覆盖重启后回读读面：
+// 降级记录在 run.result.tries[].result.degraded 里，同样不得被折成成功。
+func TestLiveRecoveredLLMCredentialFailureIsEnvironmentFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/healthz":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`{"run_id":"run-rec"}`))
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"run":{"run_id":"run-rec","status":"completed","attempts":2,` +
+				`"admitted":true,"result":{"admission":{"state":"passed"},"Tries":[{"Result":` +
+				`{"degraded":{"intent":{"state":"failed","reason":"AI API returned status 403"}}}}]}},` +
+				`"recovered":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	ds := filepath.Join(dir, "dataset.json")
+	if err := os.WriteFile(ds, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out")
+	code := runCLI([]string{
+		"-mode", modeLive, "-phase", phasePreRun, "-rounds", "1",
+		"-base-url", srv.URL, "-dataset", ds, "-out", out,
+		"-poll-interval", "1ms", "-round-timeout", "2s",
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	if code != exitPartial {
+		t.Fatalf("重启回读的环境失败应 exit 3，实际 %d", code)
+	}
+	r := readEvidence(t, out).Rounds[0]
+	if r.Terminal != termFailed || r.FailureClass != failEnvironment {
+		t.Fatalf("回读读面同样应判环境失败: %+v", r)
 	}
 }
 

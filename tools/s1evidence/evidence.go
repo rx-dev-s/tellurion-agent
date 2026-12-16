@@ -70,6 +70,10 @@ const (
 	failAdmissionNotConvened = "admission_not_convened"
 	failDriverError          = "driver_error"
 	failUnclassified         = "unclassified"
+	// failEnvironment 是「环境失败」：LLM 凭证缺失 / 鉴权失败（无 key、401/403/402）。
+	// 它与 run_failed / committee_rejected 这类模型或业务失败分开记 —— agent 侧
+	// 「模型挂了按规则继续」是设计行为，但断凭证的一轮不能因此被算成成功。
+	failEnvironment = "environment_failed"
 )
 
 var terminalStates = map[string]bool{
@@ -101,6 +105,7 @@ var failureClasses = map[string]bool{
 	failAdmissionNotConvened: true,
 	failDriverError:          true,
 	failUnclassified:         true,
+	failEnvironment:          true,
 }
 
 // datasetID 是一份数据集的身份：引用名 + 内容哈希。
@@ -384,7 +389,7 @@ func renderReport(ev evidenceFile) string {
 	b.WriteString("> 本表只收「终态 completed 且无失败分类」的轮次；" + label + "。\n\n")
 	b.WriteString(renderTable(tableRows["success"], "无"))
 	b.WriteString("\n## 表 B · 失败 —— 状态：" + label + "\n\n")
-	b.WriteString("> 本表收启动被拒 / 鉴权失败 / 超时 / 委员会拒绝 / 链路失败等一切非成功轮次；失败分类见列。\n\n")
+	b.WriteString("> 本表收启动被拒 / 鉴权失败 / 超时 / 委员会拒绝 / 链路失败 / 环境失败（LLM 凭证或配额）等一切非成功轮次；失败分类见列。\n\n")
 	b.WriteString(renderTable(tableRows["failure"], "无（本模式下没有失败轮次）"))
 	b.WriteString("\n## 表 C · 未执行 —— 状态：" + label + "\n\n")
 	b.WriteString("> 未执行 = 没有真实回测、没有 run_id，不折成成功，也不省略。\n\n")
