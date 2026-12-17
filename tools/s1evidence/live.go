@@ -37,6 +37,7 @@ type liveRunRecord struct {
 	MaxTries     int             `json:"max_tries"`
 	Attempts     int             `json:"attempts"`
 	Admitted     bool            `json:"admitted"`
+	FailureClass string          `json:"failure_class,omitempty"`
 	ErrorMessage string          `json:"error_message,omitempty"`
 	Result       json.RawMessage `json:"result,omitempty"`
 }
@@ -45,13 +46,14 @@ type liveRunRecord struct {
 //   - 实时：{run_id, running, stopped, attempts[], admission, seed, proposer}
 //   - 重启后回读：{run: {status, attempts, admitted, error_message, result}, recovered: true}
 type liveStatus struct {
-	RunID     string            `json:"run_id"`
-	Running   *bool             `json:"running"`
-	Stopped   string            `json:"stopped"`
-	Attempts  []json.RawMessage `json:"attempts"`
-	Admission *liveAdmission    `json:"admission"`
-	Recovered bool              `json:"recovered"`
-	Run       *liveRunRecord    `json:"run"`
+	RunID        string            `json:"run_id"`
+	Running      *bool             `json:"running"`
+	Stopped      string            `json:"stopped"`
+	Attempts     []json.RawMessage `json:"attempts"`
+	Admission    *liveAdmission    `json:"admission"`
+	FailureClass string            `json:"failure_class"`
+	Recovered    bool              `json:"recovered"`
+	Run          *liveRunRecord    `json:"run"`
 }
 
 type startResponse struct {
@@ -260,11 +262,11 @@ func (d *liveDriver) runRound(ctx context.Context, round int) roundRecord {
 			rec.DurationMS = time.Since(start).Milliseconds()
 			return rec
 		}
-		running, terminal, admission, attempts, errMsg := resolveStatus(&parsed)
+		running, terminal, admission, failureClass, attempts, errMsg := resolveStatus(&parsed)
 		rec.Admission = admission
 		rec.Attempts = attempts
 		if !running {
-			rec.Terminal, rec.FailureClass = failureForTerminal(terminal, admission, errMsg)
+			rec.Terminal, rec.FailureClass = failureForTerminal(terminal, admission, errMsg, failureClass)
 			rec.Error = errMsg
 			// 环境失败优先于「completed」：agent 的降级设计（模型挂了按规则继续）
 			// 会让断凭证的一轮仍以 completed/admitted 收尾。环境不成立的一轮不能
@@ -351,39 +353,41 @@ func (d *liveDriver) requestStop(parent context.Context, runID string) {
 
 // resolveStatus 把两种读面形状折成同一组语义。terminal 为 "" 且 running=false
 // 时表示「状态里没有可判的终态」，由 failureForTerminal 记 unknown。
-func resolveStatus(st *liveStatus) (running bool, terminal, admission string, attempts int, errMsg string) {
+func resolveStatus(st *liveStatus) (running bool, terminal, admission, failureClass string, attempts int, errMsg string) {
 	if st.Run != nil {
 		attempts = st.Run.Attempts
 		errMsg = st.Run.ErrorMessage
+		failureClass = st.Run.FailureClass
 		admission = admissionFromResult(st.Run.Result)
 		switch st.Run.Status {
 		case "running":
-			return true, "", admission, attempts, errMsg
+			return true, "", admission, failureClass, attempts, errMsg
 		case "completed":
-			return false, termCompleted, admission, attempts, errMsg
+			return false, termCompleted, admission, failureClass, attempts, errMsg
 		case "cancelled":
-			return false, termCancelled, admission, attempts, errMsg
+			return false, termCancelled, admission, failureClass, attempts, errMsg
 		case "interrupted":
-			return false, termInterrupted, admission, attempts, errMsg
+			return false, termInterrupted, admission, failureClass, attempts, errMsg
 		case "failed":
-			return false, termFailed, admission, attempts, errMsg
+			return false, termFailed, admission, failureClass, attempts, errMsg
 		default:
-			return false, termUnknown, admission, attempts, errMsg
+			return false, termUnknown, admission, failureClass, attempts, errMsg
 		}
 	}
 
 	running = st.Running != nil && *st.Running
 	attempts = len(st.Attempts)
+	failureClass = st.FailureClass
 	if st.Admission != nil {
 		admission = st.Admission.State
 	}
 	if running {
-		return true, "", admission, attempts, ""
+		return true, "", admission, failureClass, attempts, ""
 	}
 	if st.Stopped == string(loop.StopCancelled) {
-		return false, termCancelled, admission, attempts, ""
+		return false, termCancelled, admission, failureClass, attempts, ""
 	}
-	return false, "", admission, attempts, ""
+	return false, "", admission, failureClass, attempts, ""
 }
 
 func admissionFromResult(raw json.RawMessage) string {
@@ -399,8 +403,17 @@ func admissionFromResult(raw json.RawMessage) string {
 	return payload.Admission.State
 }
 
-// failureForTerminal 把终态 + 准入折成（终态, 失败分类）。不回退成成功。
-func failureForTerminal(terminal, admission, errMsg string) (string, string) {
+// failureForTerminal 把终态 + 准入 + 服务层 failure_class 折成（终态, 失败分类）。
+// 不回退成成功。
+func failureForTerminal(terminal, admission, errMsg, failureClass string) (string, string) {
+	// 服务层已如实落环境失败 / 委员会拒绝时直接采信，避免把环境失败再折成
+	// run_failed 或 committee_rejected（与证据层口径对齐）。
+	switch failureClass {
+	case failEnvironment:
+		return termFailed, failEnvironment
+	case failCommitteeRejected:
+		return termRejected, failCommitteeRejected
+	}
 	switch terminal {
 	case termCompleted:
 		// completed 但准入不是 passed 是自相矛盾的记录，按拒绝处理（不冒充通过）。
@@ -483,22 +496,7 @@ func statusDegradations(st *liveStatus) []liveDegradation {
 //
 // 402 也算环境：S1 出口把「LLM 配额」列为前置条件，配额耗尽不是模型能力问题。
 func credentialFailureReason(state, reason string) (string, bool) {
-	r := strings.ToLower(reason)
-	switch state {
-	case "disabled":
-		if strings.Contains(reason, "未配置") || strings.Contains(reason, "未启用") ||
-			strings.Contains(r, "not configured") || strings.Contains(r, "no key") {
-			return reason, true
-		}
-	case "failed":
-		for _, marker := range []string{"401", "402", "403", "unauthorized", "forbidden",
-			"authentication", "invalid api key", "invalid_api_key", "not configured"} {
-			if strings.Contains(r, marker) {
-				return reason, true
-			}
-		}
-	}
-	return "", false
+	return loop.CredentialFailureReason(state, reason)
 }
 
 func isCommitteeMessage(msg string) bool {

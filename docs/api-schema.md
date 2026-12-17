@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-12-07
-verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/research-contexts`（三态读回）+ 出网回测请求补 `initial_capital` / `locked_params`；此前：裁决 2026-11-11 —— 本文升级为四组端点的**唯一完整定义**（参数 / 响应 / 错误码），并钉住 core 侧只做纯反代 + `x-served-by: agent`；此前补 `/readyz` / `/api/readyz`（`cmd/ai/readyz.go` 实际注册）、QT-32-A promote 闸门与留痕 fail-closed、QT-32-B 字段实况
+last-verified: 2026-12-18
+verified-by: 2026-12-18 S1 出口服务层终态修复 —— `GET /api/explore/runs/{runID}` 与台账 `ExploreRun` 新增 `failure_class`（`none｜environment_failed｜committee_rejected｜run_failed｜cancelled｜interrupted｜admission_not_convened`）；`completed` 只给真正跑完且委员会 `passed` 的成功轮，断 LLM 凭证 / 上游不可达落 `failed + environment_failed` 且 `admitted=false`；此前：2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/research-contexts`（三态读回）+ 出网回测请求补 `initial_capital` / `locked_params`；此前：裁决 2026-11-11 —— 本文升级为四组端点的**唯一完整定义**（参数 / 响应 / 错误码），并钉住 core 侧只做纯反代 + `x-served-by: agent`；此前补 `/readyz` / `/api/readyz`（`cmd/ai/readyz.go` 实际注册）、QT-32-A promote 闸门与留痕 fail-closed、QT-32-B 字段实况
 ---
 
 # API Schema — tellurion-agent
@@ -122,6 +122,7 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 | `best_seq` | int? | 当前最优尝试序号，无则省略 |
 | `seed` | int64 | 本轮实际种子 |
 | `proposer` | string | 本轮提议器 |
+| `failure_class` | string | 终态失败分类（仅终态出现；`none｜environment_failed｜committee_rejected｜run_failed｜cancelled｜interrupted｜admission_not_convened`，与台账 `failure_class` 同源） |
 
 `AttemptView`：`seq`(int) / `num_trials`(int) / `hypothesis`(string) / `params`(object) / `experiment_id`(int64) / `sharpe`(float) / `ok`(bool) / `error`(string, 仅失败) / `verdict`(object, 仅成功尝试；失败为 null) / `research_context`(object, V3.0 M0；见下)。`num_trials` 是统计维实际使用的累计尝试数（含持久化基数），与进程内 `seq` 不同：重启后 `seq` 归零，`num_trials` 不会。
 
@@ -130,7 +131,7 @@ verified-by: 2026-12-07 M0 补做 —— 新增 `GET /api/explore/runs/{runID}/r
 
 **重启回退（F6，2026-12-13）**：内存 map 里没有这个 `runID` 时，若台账已装配则读 `ai.explore_runs`；找到 ⇒ `200 {"run": <台账行>, "recovered": true}`（同一路径的形状多了 `recovered`，客户端不得把 `run.status` 当「当前在跑」），找不到 ⇒ `404`。`recovered=true` 的 `status` 只会是终态（`completed｜cancelled｜failed｜interrupted`）；`interrupted` 是启动期收尸写的，代表进程在 run 结束前退出，不是策略失败。
 
-**`GET /api/explore/runs`**（F6）— 响应 `200 {"runs": ExploreRun[]}`，按 `started_at` 倒序；`ExploreRun` 字段：`run_id` / `description` / `status` / `max_tries` / `attempts` / `admitted` / `error_message` / `started_at` / `finished_at` / `updated_at`（列表不含 `result`；单轮详情才有）。`limit` 非正整数 ⇒ `400`；台账未装配 ⇒ `503`（不返回空数组冒充「没跑过」）。
+**`GET /api/explore/runs`**（F6）— 响应 `200 {"runs": ExploreRun[]}`，按 `started_at` 倒序；`ExploreRun` 字段：`run_id` / `description` / `status` / `max_tries` / `attempts` / `admitted` / `failure_class` / `error_message` / `started_at` / `finished_at` / `updated_at`（列表不含 `result`；单轮详情才有）。`limit` 非正整数 ⇒ `400`；台账未装配 ⇒ `503`（不返回空数组冒充「没跑过」）。**终态口径**：`completed` 只给真正跑完、有成功尝试且委员会明确 `passed` 的成功轮（`failure_class=none`）；`admitted` 只读委员会准入结论；断 LLM 凭证（无 key / 401·402·403）或整轮上游不可达落 `status=failed` + `failure_class=environment_failed`，不得写 `completed` 也不得 `admitted=true`；其余失败按 `committee_rejected` / `run_failed` / `admission_not_convened` 如实分类。
 
 **`GET /api/explore/runs/{runID}/stream`** — SSE；`progress` 的 payload 与上面的快照**同 JSON 形状**，跑完推一帧 `complete`；`404` 同快照端点。断线只停推，不取消 run。
 
