@@ -321,6 +321,9 @@ var statements = []string{
 	//   - status: running / completed / cancelled / failed / interrupted；
 	//     interrupted 是启动期收尸写的（进程崩了，不可能再有人收尾）；
 	//   - attempts 是本轮落库的尝试数（成功 + 失败），与实验账本对得上；
+	//   - failure_class 是终态失败分类（none / environment_failed /
+	//     committee_rejected / run_failed / cancelled / interrupted /
+	//     admission_not_convened）；completed 必须为 none；
 	//   - result 是本轮 RunResult 的 JSON 快照（可空；体积大但一轮一份）；
 	//   - 不设外键：ai.experiments 里可以没有本轮的行（0 次尝试就失败）。
 	`CREATE TABLE IF NOT EXISTS ai.explore_runs (
@@ -330,12 +333,14 @@ var statements = []string{
 		max_tries     INT          NOT NULL DEFAULT 0,
 		attempts      INT          NOT NULL DEFAULT 0,
 		admitted      BOOLEAN      NOT NULL DEFAULT FALSE,
+		failure_class VARCHAR(32)  NOT NULL DEFAULT '',
 		error_message TEXT         NOT NULL DEFAULT '',
 		result        JSONB,
 		started_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
 		finished_at   TIMESTAMPTZ,
 		updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 	)`,
+	`ALTER TABLE ai.explore_runs ADD COLUMN IF NOT EXISTS failure_class VARCHAR(32) NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_explore_runs_started ON ai.explore_runs(started_at DESC)`,
 
 	// mcp_tool_calls — V-39.P5（E-V39-4）：MCP 工具调用的审计流水。

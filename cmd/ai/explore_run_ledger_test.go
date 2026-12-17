@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 )
 
 type fakeExploreRunStore struct {
+	mu       sync.Mutex
 	runs     []aistore.ExploreRun
 	byID     map[string]aistore.ExploreRun
 	started  []aistore.ExploreRun
@@ -30,14 +32,18 @@ func newFakeExploreRunStore() *fakeExploreRunStore {
 }
 
 func (f *fakeExploreRunStore) StartExploreRun(_ context.Context, run aistore.ExploreRun) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.started = append(f.started, run)
 	f.byID[run.RunID] = run
 	return nil
 }
 
-func (f *fakeExploreRunStore) FinishExploreRun(_ context.Context, runID, status string, attempts int, admitted bool, errMsg string, result json.RawMessage) error {
+func (f *fakeExploreRunStore) FinishExploreRun(_ context.Context, runID, status string, attempts int, admitted bool, failureClass, errMsg string, result json.RawMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	rec := f.byID[runID]
-	rec.RunID, rec.Status, rec.Attempts, rec.Admitted, rec.ErrorMessage, rec.Result = runID, status, attempts, admitted, errMsg, result
+	rec.RunID, rec.Status, rec.Attempts, rec.Admitted, rec.FailureClass, rec.ErrorMessage, rec.Result = runID, status, attempts, admitted, failureClass, errMsg, result
 	now := time.Now()
 	rec.FinishedAt = &now
 	f.finished[runID] = rec
@@ -46,15 +52,26 @@ func (f *fakeExploreRunStore) FinishExploreRun(_ context.Context, runID, status 
 }
 
 func (f *fakeExploreRunStore) ListExploreRuns(context.Context, int) ([]aistore.ExploreRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.runs, nil
 }
 
 func (f *fakeExploreRunStore) GetExploreRun(_ context.Context, runID string) (aistore.ExploreRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	rec, ok := f.byID[runID]
 	if !ok {
 		return aistore.ExploreRun{}, aistore.ErrExploreRunNotFound
 	}
 	return rec, nil
+}
+
+func (f *fakeExploreRunStore) finishedRecord(runID string) (aistore.ExploreRun, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, ok := f.finished[runID]
+	return rec, ok
 }
 
 func exploreRunsRouter(h *ExploreHandler) *gin.Engine {

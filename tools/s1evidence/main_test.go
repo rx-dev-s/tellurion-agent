@@ -740,6 +740,65 @@ func TestLiveRecoveredLLMCredentialFailureIsEnvironmentFailure(t *testing.T) {
 	}
 }
 
+// TestLiveServiceFailureClassIsTrusted 覆盖服务层已如实落 failure_class 的读面：
+// 实时快照（admission=not_convened + failure_class=environment_failed）与重启回读
+// （run.status=failed + failure_class=environment_failed）都应直接采信为环境失败，
+// 不再折成 admission_not_convened / run_failed。
+func TestLiveServiceFailureClassIsTrusted(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "实时快照",
+			body: `{"run_id":"run-svc","running":false,"stopped":"exhausted",` +
+				`"attempts":[{"seq":0,"ok":true,"degraded":{"intent":{"state":"disabled","reason":"AI 客户端未配置"}}}],` +
+				`"admission":{"state":"not_convened"},"failure_class":"environment_failed","seed":1,"proposer":"tpe"}`,
+		},
+		{
+			name: "重启回读",
+			body: `{"run":{"run_id":"run-svc","status":"failed","attempts":1,"admitted":false,` +
+				`"failure_class":"environment_failed","error_message":"环境失败：intent 环节 disabled：AI 客户端未配置"},"recovered":true}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/healthz":
+					w.WriteHeader(http.StatusOK)
+				case r.Method == http.MethodPost:
+					_, _ = w.Write([]byte(`{"run_id":"run-svc"}`))
+				case r.Method == http.MethodGet:
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			ds := filepath.Join(dir, "dataset.json")
+			if err := os.WriteFile(ds, []byte(`{}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "out")
+			code := runCLI([]string{
+				"-mode", modeLive, "-phase", phasePreRun, "-rounds", "1",
+				"-base-url", srv.URL, "-dataset", ds, "-out", out,
+				"-poll-interval", "1ms", "-round-timeout", "2s",
+			}, &bytes.Buffer{}, &bytes.Buffer{})
+			if code != exitPartial {
+				t.Fatalf("服务层环境失败应 exit 3，实际 %d", code)
+			}
+			r := readEvidence(t, out).Rounds[0]
+			if r.Terminal != termFailed || r.FailureClass != failEnvironment {
+				t.Fatalf("应采信服务层 environment_failed: %+v", r)
+			}
+		})
+	}
+}
+
 func TestRunCLIRejectsBadFlags(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := runCLI([]string{"-mode", "prod"}, &bytes.Buffer{}, &stderr); code != exitError {

@@ -36,13 +36,14 @@ func TestStore_ExploreRunLifecycle_F6(t *testing.T) {
 
 	payload, err := json.Marshal(map[string]any{"admitted": true, "attempts": 3})
 	require.NoError(t, err)
-	require.NoError(t, store.FinishExploreRun(ctx, runID, ExploreRunStatusCompleted, 3, true, "", payload))
+	require.NoError(t, store.FinishExploreRun(ctx, runID, ExploreRunStatusCompleted, 3, true, ExploreRunFailureNone, "", payload))
 
 	rec, err = store.GetExploreRun(ctx, runID)
 	require.NoError(t, err)
 	assert.Equal(t, ExploreRunStatusCompleted, rec.Status)
 	assert.Equal(t, 3, rec.Attempts)
 	assert.True(t, rec.Admitted)
+	assert.Equal(t, ExploreRunFailureNone, rec.FailureClass)
 	require.NotNil(t, rec.FinishedAt)
 	assert.JSONEq(t, string(payload), string(rec.Result))
 
@@ -68,6 +69,7 @@ func TestStore_ExploreRunLifecycle_F6(t *testing.T) {
 	stale, err := store.GetExploreRun(ctx, staleID)
 	require.NoError(t, err)
 	assert.Equal(t, ExploreRunStatusInterrupted, stale.Status)
+	assert.Equal(t, ExploreRunFailureInterrupted, stale.FailureClass)
 	assert.Equal(t, "itest restart", stale.ErrorMessage)
 
 	// 不存在的 run 必须给哨兵错误（handler 靠它区分 404 与 500）。

@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-12-07
-verified-by: 2026-12-07 M0 补做 —— 探索一轮补「出网带 initial_capital / locked_params」与「读回已落库研究坐标」两段；此前：QT-32-A —— copilot 那条链路终点改到「沙箱编译 + promote 闸门」，生成链逐段落 ai.generation_chain
+last-verified: 2026-12-18
+verified-by: 2026-12-18 S1 出口服务层终态修复 —— 探索一轮收尾按「实际成败」落终态与 `failure_class`：环境失败（LLM 凭证 / 上游不可达）不交付委员会准入、不写 `completed`；此前：2026-12-07 M0 补做 —— 探索一轮补「出网带 initial_capital / locked_params」与「读回已落库研究坐标」两段；此前：QT-32-A —— copilot 那条链路终点改到「沙箱编译 + promote 闸门」，生成链逐段落 ai.generation_chain
 ---
 
 # Dataflow — tellurion-agent
@@ -71,7 +71,7 @@ POST /api/copilot/generate
 4. V3.0 M0-01 协议化研究（可选）：请求带 `protocol_ref` 时，**启动前**先读 orchestration 的 `GET /api/research/protocols/{id}/{version}` 与 data 的 `GET /internal/research/universes/{id}/{version}`（owner 读面给的是**身份 + `canonical`**；本仓把 canonical 原样还原成对象、补回 `content_hash` / `frozen_at` 两个派生字段后交契约严格解码：未知字段拒绝、hash 由契约重算比对 —— **本仓不重算 canonical、不自己算 hash**），并拒绝任何覆盖冻结字段的请求；随后每次 attempt 先 `POST .../replay`（幂等键 `run_id#seq`）取 `trial_id`，把契约 `research_context` 写进该次 experiment 的 `params`。replay 受理失败 ⇒ 该次 attempt 失败（`error` 带服务端原文）且 `research_context` 为 null，不伪造坐标；`research_context` 落库失败 ⇒ 该次 attempt 判失败并记 `params.degraded.research_context=failed`。owner 的非 2xx 按 `code` 分流成 401 / 403 / 404 / 409（hash / 预算 / 状态冲突三类分开）/ 503（依赖未装配），映射表见 `docs/api-schema.md` §1.1。无 `protocol_ref` 的旧请求在轮次读面标 `registration_mode=legacy_unfrozen`，不写 `research_context`（契约只有 retrospective 一态），行为不变、不可晋级。
 5. **读回已落库的研究坐标（V3.0 M0 消费腿，2026-12-07）**：`GET /api/explore/runs/{runID}/research-contexts` 从 `ai.experiments` 读回每行的 `params->'research_context'`（原样 JSONB + 「键在不在」分开取），交 `research.Consume` 判三态 —— `present`（契约严格解码 + `Validate` 通过，可晋级）/ `legacy_unfrozen`（键不存在，旧轮次的合法形态，不可晋级）/ `invalid`（键存在但读不懂，账本漂移，原文进 `reason`，**不降级成 legacy**）。读面未装配或读库失败 ⇒ 503 `research_context_unavailable`，不给空数组冒充「没有坐标」。内存里的 run 重启即失，落库的行才是历史读面的真相源。
 6. ui 订阅 `GET .../stream`：每 tick 推 `progress`（快照与轮询端点同形状）
-7. 结束推 `complete`；`POST .../stop` 只停调度，不 cancel 正在跑的回测
+7. 结束推 `complete`；`POST .../stop` 只停调度，不 cancel 正在跑的回测。**终态 fail-closed（2026-12-18）**：收尾不用「驱动没报错」当成功——只有真正跑完、有成功尝试且委员会明确 `passed` 才落 `status=completed` + `failure_class=none`；`admitted` 只读委员会准入结论。断 LLM 凭证（intent `disabled` / 401·402·403）或整轮撞上游不可达（connection refused / timeout / 5xx）落 `status=failed` + `failure_class=environment_failed`，准入记 `not_convened`；委员会拒绝 / 无产物 / 取消 / 重启收尸分别落 `committee_rejected` / `run_failed` / `admission_not_convened` / `cancelled` / `interrupted`，任何失败路径都不得写 `completed`。
 
 ### 候选生成与落库（DBT-18）
 - `POST /api/explore/runs` 接受 `seed`（未传则墙上时钟，实际值回显并写入日志 / `ai.experiments.hypothesis`）和 `proposer=tpe|mcts`；两者都实现 `loop.Proposer`，编排层不变。

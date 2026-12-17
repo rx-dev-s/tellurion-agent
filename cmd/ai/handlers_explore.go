@@ -184,7 +184,7 @@ type exploreMarkSink interface {
 // exploreRunStore 是探索 run 的持久化台账（F6）。*aistore.Store 满足它。
 type exploreRunStore interface {
 	StartExploreRun(ctx context.Context, run aistore.ExploreRun) error
-	FinishExploreRun(ctx context.Context, runID, status string, attempts int, admitted bool, errMsg string, result json.RawMessage) error
+	FinishExploreRun(ctx context.Context, runID, status string, attempts int, admitted bool, failureClass, errMsg string, result json.RawMessage) error
 	ListExploreRuns(ctx context.Context, limit int) ([]aistore.ExploreRun, error)
 	GetExploreRun(ctx context.Context, runID string) (aistore.ExploreRun, error)
 }
@@ -223,14 +223,15 @@ func bearerTokenFromHeader(header string) string {
 
 // exploreRun 是一轮进行中（或已结束）的探索。
 type exploreRun struct {
-	mu       sync.Mutex
-	ctrl     *loop.Controller
-	cancel   context.CancelFunc
-	started  time.Time
-	attempts []loop.Attempt
-	result   *loop.RunResult
-	err      error
-	done     bool
+	mu           sync.Mutex
+	ctrl         *loop.Controller
+	cancel       context.CancelFunc
+	started      time.Time
+	attempts     []loop.Attempt
+	result       *loop.RunResult
+	err          error
+	failureClass string
+	done         bool
 	// seed / proposer 是这一轮的可复现坐标（DBT-18）：带 seed 重放能得到
 	// 同一串建议与同一串 ai.experiments 行。它们同时写进每次尝试的 Hypothesis，
 	// 所以「这一轮用的哪个 seed、哪个提议器」有库里的行可查。
@@ -311,6 +312,9 @@ type ExploreStatusResponse struct {
 	// Admission 是交易委员会的准入结果（三态：passed / rejected / not_convened）。
 	// 拒绝理由随它一起出 —— 「为什么这轮不算交付」必须在读面答得出来。
 	Admission *loop.Admission `json:"admission,omitempty"`
+	// FailureClass 是终态失败分类（none / environment_failed / committee_rejected /
+	// run_failed / cancelled / admission_not_convened）；与台账 failure_class 同源。
+	FailureClass string `json:"failure_class,omitempty"`
 	// Seed / Proposer 是这一轮的可复现坐标（DBT-18）。
 	Seed     int64  `json:"seed"`
 	Proposer string `json:"proposer"`
@@ -726,12 +730,22 @@ func (h *ExploreHandler) Start(c *gin.Context) {
 	go func() {
 		defer func() {
 			run.mu.Lock()
-			run.done = true
+			out, runErr := run.result, run.err
 			attempts := len(run.attempts)
+			run.mu.Unlock()
+
+			// 环境失败（LLM 凭证 / 上游不可达）不是可交付结论：把仍为 passed
+			// 的准入改记为 not_convened，admitted 仍只读 Admission.Passed()。
+			envReason := applyExploreEnvironmentGate(out)
+			outcome := classifyExploreRun(ctx, out, runErr, envReason)
+
+			run.mu.Lock()
+			run.failureClass = outcome.failureClass
+			run.done = true
 			run.mu.Unlock()
 			// F6：收尾落库放在 defer 里 —— 委员会拒绝、协议失败、主动 stop
 			// 都会走到这里，不允许任何一条退出路径留下永远 running 的 run。
-			h.persistExploreRunFinish(ctx, runID, run.result, run.err, attempts)
+			h.persistExploreRunFinish(runID, out, outcome, attempts)
 		}()
 		out, err := run.ctrl.Run(ctx, loop.Config{
 			RunID:       runID,
@@ -1027,21 +1041,110 @@ func (h *ExploreHandler) ListRuns(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"runs": runs})
 }
 
+// exploreRunOutcome 是一轮探索的终态口径：status + failure_class + 错误文案。
+type exploreRunOutcome struct {
+	status       string
+	failureClass string
+	errMsg       string
+}
+
+// applyExploreEnvironmentGate 处理「环境失败」与委员会准入的关系。
+//
+// 环境不成立时委员会即便对降级产物投了通过，也不能当成这一轮被准入：把仍为
+// passed 的准入改记为 not_convened 并写明原因。admitted 仍只读 Admission.Passed()，
+// 因此不会出现 failed + admitted 的自相矛盾。
+func applyExploreEnvironmentGate(out *loop.RunResult) string {
+	if out == nil {
+		return ""
+	}
+	reason := loop.EnvironmentFailureReason(out)
+	if reason == "" {
+		return ""
+	}
+	if out.Admission == nil || out.Admission.Passed() {
+		out.Admission = &loop.Admission{
+			State:   loop.AdmissionNotConvened,
+			Reasons: []string{"环境失败：" + reason + "；本轮不交付委员会准入"},
+		}
+	}
+	return reason
+}
+
+// classifyExploreRun 把「驱动有没有报错」换成「这一轮到底成没成」。
+//
+// 只有真正跑完、有成功尝试且交易委员会明确 passed 的轮次才写 completed + none；
+// 环境失败、委员会拒绝、无产物、取消都如实落对应终态与 failure_class，不得用
+// completed 掩盖失败。
+func classifyExploreRun(runCtx context.Context, out *loop.RunResult, runErr error, envReason string) exploreRunOutcome {
+	if errors.Is(runErr, context.Canceled) || runCtx.Err() != nil ||
+		(out != nil && out.Stopped == loop.StopCancelled) {
+		return exploreRunOutcome{
+			status:       aistore.ExploreRunStatusCancelled,
+			failureClass: aistore.ExploreRunFailureCancelled,
+		}
+	}
+	if envReason != "" {
+		msg := "环境失败：" + envReason
+		if runErr != nil {
+			msg += "；" + runErr.Error()
+		}
+		return exploreRunOutcome{
+			status:       aistore.ExploreRunStatusFailed,
+			failureClass: aistore.ExploreRunFailureEnvironment,
+			errMsg:       msg,
+		}
+	}
+	if runErr != nil {
+		var gate *loop.GateRejection
+		class := aistore.ExploreRunFailureRunFailed
+		if errors.As(runErr, &gate) || errors.Is(runErr, loop.ErrDebateGateClosed) {
+			class = aistore.ExploreRunFailureCommitteeRejected
+			if out != nil && out.Admission != nil && out.Admission.State == loop.AdmissionNotConvened {
+				class = aistore.ExploreRunFailureAdmissionNotConvened
+			}
+		}
+		return exploreRunOutcome{
+			status:       aistore.ExploreRunStatusFailed,
+			failureClass: class,
+			errMsg:       runErr.Error(),
+		}
+	}
+	if out == nil || out.Admission == nil || !out.Admission.Passed() {
+		class := aistore.ExploreRunFailureAdmissionNotConvened
+		msg := "本轮未获交易委员会准入"
+		if out != nil && out.Admission != nil {
+			if out.Admission.State == loop.AdmissionRejected {
+				class = aistore.ExploreRunFailureCommitteeRejected
+			}
+			if len(out.Admission.Reasons) > 0 {
+				msg += "：" + strings.Join(out.Admission.Reasons, "；")
+			}
+		}
+		return exploreRunOutcome{
+			status:       aistore.ExploreRunStatusFailed,
+			failureClass: class,
+			errMsg:       msg,
+		}
+	}
+	if out.Best == nil {
+		return exploreRunOutcome{
+			status:       aistore.ExploreRunStatusFailed,
+			failureClass: aistore.ExploreRunFailureRunFailed,
+			errMsg:       "本轮没有产生成功的尝试",
+		}
+	}
+	return exploreRunOutcome{
+		status:       aistore.ExploreRunStatusCompleted,
+		failureClass: aistore.ExploreRunFailureNone,
+	}
+}
+
 // persistExploreRunFinish 把一轮 run 的终态写进台账。
 //
 // 用独立的 context：触发收尾的 ctx 可能已被 cancel（stop），拿它写库会直接失败。
-func (h *ExploreHandler) persistExploreRunFinish(runCtx context.Context, runID string, out *loop.RunResult, runErr error, attempts int) {
+func (h *ExploreHandler) persistExploreRunFinish(runID string, out *loop.RunResult, outcome exploreRunOutcome, attempts int) {
 	if h.runStore == nil {
 		return
-	}
-	status := aistore.ExploreRunStatusCompleted
-	switch {
-	case runErr != nil && errors.Is(runErr, context.Canceled):
-		status = aistore.ExploreRunStatusCancelled
-	case runErr != nil:
-		status = aistore.ExploreRunStatusFailed
-	case runCtx.Err() != nil:
-		status = aistore.ExploreRunStatusCancelled
 	}
 	admitted := out != nil && out.Admission != nil && out.Admission.Passed()
 	var payload json.RawMessage
@@ -1050,13 +1153,9 @@ func (h *ExploreHandler) persistExploreRunFinish(runCtx context.Context, runID s
 			payload = raw
 		}
 	}
-	errMsg := ""
-	if runErr != nil {
-		errMsg = runErr.Error()
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := h.runStore.FinishExploreRun(ctx, runID, status, attempts, admitted, errMsg, payload); err != nil {
+	if err := h.runStore.FinishExploreRun(ctx, runID, outcome.status, attempts, admitted, outcome.failureClass, outcome.errMsg, payload); err != nil {
 		log.Printf("explore run %s: 收尾落库失败（run 保持 running，需启动收尸）：%v", runID, err)
 	}
 }
@@ -1098,6 +1197,7 @@ func (h *ExploreHandler) statusOf(runID string, run *exploreRun) ExploreStatusRe
 		Seed:             run.seed,
 		Proposer:         run.proposer,
 		RegistrationMode: run.registrationMode,
+		FailureClass:     run.failureClass,
 	}
 	if run.result != nil {
 		resp.Stopped = string(run.result.Stopped)
